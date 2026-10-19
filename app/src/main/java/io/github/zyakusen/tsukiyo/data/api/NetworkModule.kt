@@ -7,6 +7,7 @@ import com.google.gson.GsonBuilder
 import okhttp3.Cache
 import okhttp3.Credentials
 import okhttp3.Dispatcher
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -47,8 +48,21 @@ object NetworkModule {
     var mediaClient: OkHttpClient = buildMediaOkHttp(null)
         private set
 
-    fun build(baseUrl: String, authManager: AuthManager, settings: SettingsState? = null, cacheDir: File? = null, debug: Boolean = false): AsmrApi {
+    fun build(
+        baseUrl: String,
+        authManager: AuthManager,
+        settings: SettingsState? = null,
+        cacheDir: File? = null,
+        debug: Boolean = false,
+        extraInterceptors: List<Interceptor> = emptyList()
+    ): AsmrApi {
         val builder = baseOkHttpBuilder(settings)
+            // 整个调用（**含 DNS 解析**）的超时上限：连接/读取超时管不到 DNS，
+            // 弱网或切换网络后请求可能无限挂住；分发器槽位被占满后新请求永远排队
+            //（表现：点刷新没反应、进详情页无限加载，只有重启应用才恢复）。
+            // 20s 是"单次尝试"的预算，失败后由镜像切换拦截器换一个镜像再试一次。
+            .callTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val original = chain.request()
                 val request = original.newBuilder()
@@ -81,6 +95,9 @@ object NetworkModule {
                 level = HttpLoggingInterceptor.Level.BASIC
             })
         }
+
+        // 调用方注入的拦截器（例如镜像自动切换）
+        extraInterceptors.forEach { builder.addInterceptor(it) }
 
         val client = builder.build()
 
@@ -136,6 +153,10 @@ object NetworkModule {
     /** 图片加载用：代理 + 浏览器请求头（CDN 与 API 同一套伪装）。 */
     private fun buildMediaOkHttp(settings: SettingsState?): OkHttpClient {
         val builder = baseOkHttpBuilder(settings)
+            // 单张封面最大约 2.7MB，60s 足够；同样加上"含 DNS"的整调用超时，
+            // 避免网络切换后图片请求永远挂着（失败也没有，用户只能看到灰块）
+            .callTimeout(60, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val request = chain.request().newBuilder()
                     .header("User-Agent", USER_AGENT)

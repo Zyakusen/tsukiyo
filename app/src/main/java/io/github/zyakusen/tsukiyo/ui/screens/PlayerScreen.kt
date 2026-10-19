@@ -3,6 +3,7 @@ package io.github.zyakusen.tsukiyo.ui.screens
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -49,17 +50,23 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
+import io.github.zyakusen.tsukiyo.data.model.Track
 import io.github.zyakusen.tsukiyo.player.PlayerManager
 import io.github.zyakusen.tsukiyo.ui.LocalContainer
+import io.github.zyakusen.tsukiyo.ui.components.SubtitlePickerDialog
+import io.github.zyakusen.tsukiyo.util.SubtitleMatch
+import kotlinx.coroutines.launch
 import io.github.zyakusen.tsukiyo.ui.components.CoverImage
 import io.github.zyakusen.tsukiyo.ui.navigation.Routes
 import io.github.zyakusen.tsukiyo.util.formatMs
@@ -76,6 +83,10 @@ fun PlayerScreen(navController: NavHostController) {
     var dragPosition by remember { mutableStateOf<Float?>(null) }
     var showSleepDialog by remember { mutableStateOf(false) }
     val sleepRemainingMs by PlayerManager.sleepRemainingMs.collectAsState()
+    val scope = rememberCoroutineScope()
+
+    // 手动指定字幕：长按字幕按钮 → 拉取作品音轨树 → 弹窗里挑（默认停在音频同级目录）
+    var pickerNodes by remember { mutableStateOf<List<Track>?>(null) }
 
     if (track == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -198,10 +209,32 @@ fun PlayerScreen(navController: NavHostController) {
                 Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { PlayerManager.toggleSubtitle() }) {
+                // 点按 = 开关字幕；长按 = 手动指定字幕（默认当前音频同级目录）
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .pointerInput(track.id) {
+                            detectTapGestures(
+                                onTap = { PlayerManager.toggleSubtitle() },
+                                onLongPress = {
+                                    scope.launch {
+                                        val nodes = runCatching {
+                                            container.repository.getTracks(track.workId)
+                                        }.getOrNull()
+                                        if (nodes.isNullOrEmpty()) {
+                                            Toast.makeText(context, "读取目录失败", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            pickerNodes = nodes
+                                        }
+                                    }
+                                }
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
                         if (state.subtitleEnabled) Icons.Filled.Subtitles else Icons.Filled.SubtitlesOff,
-                        "字幕",
+                        "字幕（长按可指定）",
                         tint = if (state.subtitleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -239,6 +272,46 @@ fun PlayerScreen(navController: NavHostController) {
                 showSleepDialog = false
                 Toast.makeText(context, "已取消定时", Toast.LENGTH_SHORT).show()
             }
+        )
+    }
+
+    // 手动指定字幕：默认停在当前音频所在目录；只列字幕可点
+    pickerNodes?.let { nodes ->
+        val allSubtitleTitles = remember(nodes) {
+            val out = mutableListOf<String>()
+            fun collect(list: List<Track>) {
+                for (t in list) {
+                    if (t.type == "text") t.title?.let { out += it }
+                    if (t.type == "folder") collect(t.children ?: emptyList())
+                }
+            }
+            collect(nodes)
+            out
+        }
+        SubtitlePickerDialog(
+            nodes = nodes,
+            audioTitle = track.title,
+            audioHash = track.id,
+            autoSubtitleTitle = SubtitleMatch.best(track.title, allSubtitleTitles),
+            onPick = { node ->
+                val url = node.mediaStreamUrl
+                if (url.isNullOrBlank()) {
+                    Toast.makeText(context, "该字幕没有可用的地址", Toast.LENGTH_SHORT).show()
+                } else {
+                    // 这份字幕如果之前在详情页翻译过，直接把译文交给播放器（否则只会读原始日文）
+                    val translated = container.subtitleTranslations[url]
+                    PlayerManager.setSubtitleOverride(url, translated)
+                    val suffix = if (translated != null) "（译文）" else ""
+                    Toast.makeText(context, "已切换字幕$suffix：${node.title}", Toast.LENGTH_SHORT).show()
+                }
+                pickerNodes = null
+            },
+            onClearOverride = {
+                PlayerManager.setSubtitleOverride(null, null)
+                Toast.makeText(context, "已恢复自动匹配", Toast.LENGTH_SHORT).show()
+                pickerNodes = null
+            },
+            onDismiss = { pickerNodes = null }
         )
     }
 }

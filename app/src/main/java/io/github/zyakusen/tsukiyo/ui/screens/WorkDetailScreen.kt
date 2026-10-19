@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.SubdirectoryArrowRight
 import androidx.compose.material.icons.filled.TaskAlt
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -65,6 +66,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -89,6 +91,8 @@ import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
 import coil.size.Scale
 import io.github.zyakusen.tsukiyo.data.entity.DownloadItem
+import io.github.zyakusen.tsukiyo.data.TranslationRepository
+import io.github.zyakusen.tsukiyo.data.WorkTranslationUi
 import io.github.zyakusen.tsukiyo.data.model.Playlist
 import io.github.zyakusen.tsukiyo.data.model.Track
 import io.github.zyakusen.tsukiyo.data.model.Work
@@ -111,6 +115,7 @@ import io.github.zyakusen.tsukiyo.util.extension
 import io.github.zyakusen.tsukiyo.util.PathKey
 import io.github.zyakusen.tsukiyo.util.SeMode
 import io.github.zyakusen.tsukiyo.util.SmartPathPrefs
+import io.github.zyakusen.tsukiyo.util.SubtitleMatch
 import io.github.zyakusen.tsukiyo.util.findSmartPath
 import io.github.zyakusen.tsukiyo.util.formatDuration
 import io.github.zyakusen.tsukiyo.util.formatSize
@@ -161,6 +166,53 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
     var error by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableStateOf(0) }
 
+    // ---------------------------------------------------------------- 标题翻译
+    // 显示状态（原文/译文）由 container.translationUi 统一管理：
+    // 停留本页期间保持；离开本页后**只要还在播放本作品的音频**也保持；否则恢复原文（缓存保留）。
+    val translationUiState by container.translationUi.state.collectAsState()
+    val workUi = if (translationUiState.workId == workId) translationUiState.ui else WorkTranslationUi()
+    var translatingTitle by remember { mutableStateOf(false) }
+
+    // 长按"重新翻译"：先震动一下，再弹确认框（与"长按保存图片"一致）
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    var retranslateConfirm by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(workId) { container.translationUi.enterWork(workId) }
+    DisposableEffect(workId) {
+        onDispose {
+            container.translationUi.leaveWork(workId, PlayerManager.uiState.value.currentTrack?.workId)
+        }
+    }
+
+    fun translateTitle(force: Boolean) {
+        val src = work?.title?.takeIf { it.isNotBlank() } ?: return
+        val repo = container.translation
+        if (!repo.needsTranslation(src)) {
+            Toast.makeText(context, "已是${repo.targetLabel()}，无需翻译", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (translatingTitle) return
+        scope.launch {
+            translatingTitle = true
+            when (val r = repo.translate(src, kind = "title", force = force)) {
+                is TranslationRepository.Outcome.Done -> container.translationUi.update(workId) {
+                    it.copy(title = r.text, showTitle = true)
+                }
+                is TranslationRepository.Outcome.Skipped -> Toast.makeText(context, "已是${repo.targetLabel()}，无需翻译", Toast.LENGTH_SHORT).show()
+                is TranslationRepository.Outcome.Failed -> Toast.makeText(context, "翻译失败：${repo.describe(r.reason)}", Toast.LENGTH_SHORT).show()
+            }
+            translatingTitle = false
+        }
+    }
+
+    fun onTitleTranslateTap() {
+        when {
+            workUi.showTitle -> container.translationUi.update(workId) { it.copy(showTitle = false) }
+            workUi.title != null -> container.translationUi.update(workId) { it.copy(showTitle = true) }
+            else -> translateTitle(force = false)
+        }
+    }
+
     val audioTracks = remember(rawTracks) {
         container.repository.flattenAudioTracks(rawTracks)
     }
@@ -172,6 +224,10 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
     var showProgress by remember { mutableStateOf(false) }
     var showAddToPlaylist by remember { mutableStateOf(false) }
     var previewText by remember { mutableStateOf<String?>(null) }
+    // 预览的翻译状态（生命周期同标题：只活在本详情页）
+    var previewExt by remember { mutableStateOf("txt") }
+    var previewSubtitleUrl by remember { mutableStateOf<String?>(null) }
+    var previewTranslating by remember { mutableStateOf(false) }
     var previewImage by remember { mutableStateOf<Any?>(null) }
     var filterAction by remember { mutableStateOf<FilterAction?>(null) }
     // 收藏状态（长按标签的弹窗里显示"收藏/取消收藏"）
@@ -303,6 +359,131 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
 
     val currentChildren: List<Track> = if (currentPath.isEmpty()) rawTracks else (currentPath.last().children ?: emptyList())
 
+    // ---------------------------------------------------------------- 文件名翻译
+    // 译文存在 workUi.names（原始文件名 → 译文，不含扩展名）；显示开关同样交给 translationUi 管理
+    var translatingNames by remember { mutableStateOf(false) }
+
+    fun displayTitleOf(track: Track): String {
+        val raw = track.title ?: return ""
+        if (!workUi.showNames) return raw
+        val translated = workUi.names[raw] ?: return raw
+        // 后缀统一由这里拼，避免"baseName 没剥图片后缀 → .jpg.jpg"这种双重后缀
+        val ext = titleExtension(raw)
+        val cleaned = if (ext.isNotEmpty() && translated.lowercase().endsWith(".$ext")) {
+            translated.dropLast(ext.length + 1)
+        } else {
+            translated
+        }
+        return if (ext.isBlank()) cleaned else "$cleaned.$ext"
+    }
+
+    /** 文件名翻译用的"基名"：只去掉最后一个点之后的后缀（对图片/音频/字幕/文本一视同仁）。 */
+    fun baseNameForTranslate(raw: String): String {
+        val ext = titleExtension(raw)
+        return if (ext.isEmpty()) raw else raw.dropLast(ext.length + 1).ifBlank { raw }
+    }
+
+    fun translateFileNames(force: Boolean) {
+        if (translatingNames) return
+        // 文件夹名也翻（之前漏了）
+        val targets = currentChildren.filter { !it.title.isNullOrBlank() }
+        if (targets.isEmpty()) return
+        val repo = container.translation
+        translatingNames = true
+        scope.launch {
+            val bases = targets.map { if (it.type == "folder") it.title!! else baseNameForTranslate(it.title!!) }
+            // 页面退出时协程会被取消：不要把取消当成"翻译失败/无需翻译"去弹提示
+            val result = try {
+                repo.translateMany(bases, kind = "filename", force = force)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyMap()
+            }
+            // 全部命中缓存 / 都是同语言时结果为空 —— 保持原文即可，不弹任何提示
+            if (result.isNotEmpty()) {
+                val added = targets.mapIndexedNotNull { i, t ->
+                    val tr = result[i] ?: return@mapIndexedNotNull null
+                    t.title!! to tr
+                }.toMap()
+                container.translationUi.update(workId) { ui ->
+                    ui.copy(names = ui.names + added, showNames = true)
+                }
+            }
+            translatingNames = false
+        }
+    }
+
+    fun onNamesTranslateTap() {
+        when {
+            workUi.showNames -> container.translationUi.update(workId) { it.copy(showNames = false) }
+            workUi.names.isNotEmpty() -> container.translationUi.update(workId) { it.copy(showNames = true) }
+            else -> translateFileNames(force = false)
+        }
+    }
+
+    // 切进子目录时，如果当前处于"显示译文"状态，自动补翻这一层（只翻一次；文件夹名也算）
+    LaunchedEffect(currentPath.size, workUi.showNames) {
+        if (!workUi.showNames) return@LaunchedEffect
+        val untranslated = currentChildren.any { t ->
+            !t.title.isNullOrBlank() && workUi.names[t.title!!] == null
+        }
+        if (untranslated) translateFileNames(force = false)
+    }
+
+    // ---------------------------------------------------------------- 预览翻译
+    fun translatePreview(force: Boolean) {
+        val content = previewText?.takeIf { it.isNotBlank() } ?: return
+        if (previewTranslating) return
+        val repo = container.translation
+        previewTranslating = true
+        scope.launch {
+            val result = runCatching {
+                repo.translateSubtitle(previewExt, content, force) { partial ->
+                    // 边翻边显示：每完成一段就更新预览（未翻到的部分还是原文）
+                    container.translationUi.putPreviewTranslation(workId, previewSubtitleUrl, partial)
+                }
+            }
+                .onFailure {
+                    io.github.zyakusen.tsukiyo.data.TranslationLog.log(
+                        "preview exception: ${it.javaClass.simpleName}: ${it.message}"
+                    )
+                }
+                .getOrNull()
+            when (result) {
+                is TranslationRepository.Outcome.Done -> {
+                    val url = previewSubtitleUrl
+                    container.translationUi.putPreviewTranslation(workId, url, result.text)
+                    // 记住"这份字幕的译文"，供播放页手动挑同一份字幕时直接使用
+                    url?.let { container.subtitleTranslations[it] = result.text }
+                    // 「物化」：播放器**当前正在用**的正是这份字幕时（自动匹配或手动指定都算），
+                    // 直接把译文交给它 —— 退出详情页、锁屏继续播都还是译文。
+                    val playing = PlayerManager.uiState.value.currentTrack
+                    if (playing != null && PlayerManager.isUsingSubtitle(url)) {
+                        PlayerManager.setSubtitleTextOverride(result.text, playing.id)
+                    }
+                }
+                is TranslationRepository.Outcome.Skipped ->
+                    Toast.makeText(context, "已是${repo.targetLabel()}，无需翻译", Toast.LENGTH_SHORT).show()
+                is TranslationRepository.Outcome.Failed ->
+                    Toast.makeText(context, "翻译失败：${repo.describe(result.reason)}", Toast.LENGTH_SHORT).show()
+                null -> Toast.makeText(context, "翻译失败", Toast.LENGTH_SHORT).show()
+            }
+            previewTranslating = false
+        }
+    }
+
+    fun onPreviewTranslateTap() {
+        val url = previewSubtitleUrl
+        when {
+            workUi.isPreviewShowing(url) ->
+                container.translationUi.setPreviewShowing(workId, url, false)
+            workUi.previewTranslation(url) != null ->
+                container.translationUi.setPreviewShowing(workId, url, true)
+            else -> translatePreview(force = false)
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier
@@ -315,13 +496,45 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
             }
             Text(
-                work?.title ?: "作品详情",
+                if (workUi.showTitle && workUi.title != null) workUi.title!! else (work?.title ?: "作品详情"),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
+                // 译文用主题色，和原文一眼能区分（只改颜色，不做加粗/变色块）
+                color = if (workUi.showTitle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(end = 12.dp)
+                modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
             )
+            // 翻译：点一下翻译/切换原文与译文；**长按 = 震动 + 确认后重新翻译**
+            // 用 rememberUpdatedState 包一层：pointerInput 的 lambda 只在 key 变化时重建，
+            // 直接捕获 onTitleTranslateTap 会读到"第一次组合时"的 workUi（表现为"再点不恢复原名"）。
+            val titleTapHandler = androidx.compose.runtime.rememberUpdatedState { onTitleTranslateTap() }
+            val titleLongHandler = androidx.compose.runtime.rememberUpdatedState {
+                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                retranslateConfirm = "title"
+            }
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .pointerInput(workId) {
+                        detectTapGestures(
+                            onTap = { titleTapHandler.value() },
+                            onLongPress = { titleLongHandler.value() }
+                        )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                if (translatingTitle) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(
+                        Icons.Filled.Translate,
+                        contentDescription = if (workUi.showTitle) "显示原文" else "翻译标题",
+                        tint = if (workUi.showTitle) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
 
         when {
@@ -342,7 +555,14 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
                         Column(Modifier.padding(horizontal = 16.dp)) {
                             CoverImage(w.coverUrl, Modifier.fillMaxWidth().aspectRatio(4f / 3f), contentScale = ContentScale.Fit)
                             Spacer(Modifier.height(12.dp))
-                            Text(w.title ?: "", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                // 与顶栏保持一致：翻译状态是"整页"的，封面下的标题也要跟着切
+                                if (workUi.showTitle && workUi.title != null) workUi.title!! else (w.title ?: ""),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (workUi.showTitle) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface
+                            )
                             Spacer(Modifier.height(8.dp))
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (w.circleName != null) {
@@ -477,6 +697,36 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
                                         }
                                     )
                                 }
+                                // 文件名翻译：点一下翻译/切换原文与译文；长按 = 震动 + 确认后重译本目录
+                                Spacer(Modifier.weight(1f))
+                                val namesTapHandler = androidx.compose.runtime.rememberUpdatedState { onNamesTranslateTap() }
+                                val namesLongHandler = androidx.compose.runtime.rememberUpdatedState {
+                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                    retranslateConfirm = "names"
+                                }
+                                Box(
+                                    Modifier
+                                        .size(40.dp)
+                                        .pointerInput(currentPath.size) {
+                                            detectTapGestures(
+                                                onTap = { namesTapHandler.value() },
+                                                onLongPress = { namesLongHandler.value() }
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (translatingNames) {
+                                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(
+                                            Icons.Filled.Translate,
+                                            contentDescription = if (workUi.showNames) "显示原文文件名" else "翻译文件名",
+                                            tint = if (workUi.showNames) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
                             }
                             // 「文件」与路径之间留出间距（40dp 的图标行本身已有约 10dp 视觉间隔）
                             Spacer(Modifier.height(6.dp))
@@ -484,7 +734,8 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
                             // 允许自然换行、不折叠、不截断（实测 96.8% 的目录名一行放得下）。
                             PathBreadcrumb(
                                 path = currentPath,
-                                onJump = { target -> updatePath(target) }
+                                onJump = { target -> updatePath(target) },
+                                displayOf = { displayTitleOf(it) }
                             )
                             Spacer(Modifier.height(14.dp))
                         }
@@ -493,6 +744,7 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
                     items(currentChildren, key = { it.hash ?: it.title ?: "" }) { track ->
                         FileRow(
                             track = track,
+                            displayTitle = displayTitleOf(track),
                             downloaded = downloads.any { it.id == (track.hash ?: "") && it.status == io.github.zyakusen.tsukiyo.data.entity.DownloadItem.STATUS_DONE },
                             onEnterFolder = { updatePath(currentPath + track) },
                             onPlayAudio = {
@@ -501,6 +753,11 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
                             },
                             onPreview = {
                                 val local = localFileFor(track)
+                                // 预览的"原文/译文"状态由 translationUi 管理：
+                                // 换文件才重置（同一个文件重新打开仍保持上次的显示状态）
+                                previewTranslating = false
+                                previewExt = titleExtension(track.title ?: "").ifBlank { "txt" }
+                                previewSubtitleUrl = track.mediaStreamUrl
                                 when (fileKind(track.title ?: "")) {
                                     FileKind.IMAGE -> previewImage = local ?: track.mediaStreamUrl
                                     FileKind.TEXT -> scope.launch {
@@ -627,7 +884,20 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
         )
     }
 
-    previewText?.let { TextPreviewDialog(content = it, onDismiss = { previewText = null }) }
+    previewText?.let { text ->
+        TextPreviewDialog(
+            content = text,
+            translatedContent = workUi.previewTranslation(previewSubtitleUrl),
+            showTranslated = workUi.isPreviewShowing(previewSubtitleUrl),
+            translating = previewTranslating,
+            onToggleTranslate = { onPreviewTranslateTap() },
+            onRetranslate = {
+                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                retranslateConfirm = "preview"
+            },
+            onDismiss = { previewText = null }
+        )
+    }
     previewImage?.let { ImagePreviewDialog(model = it, onDismiss = { previewImage = null }) }
 
     filterAction?.let { action ->
@@ -650,6 +920,34 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
                 filterAction = null
                 navController.navigateToSearch()
             }
+        )
+    }
+
+    // 长按"翻译"后的确认框（与"长按保存图片"的交互保持一致）
+    retranslateConfirm?.let { target ->
+        AlertDialog(
+            onDismissRequest = { retranslateConfirm = null },
+            title = { Text("重新翻译？") },
+            text = {
+                Text(
+                    when (target) {
+                        "names" -> "将忽略当前目录已有的译文，重新请求翻译（会消耗翻译额度）。"
+                        "preview" -> "将忽略这份文件的已有译文，重新请求翻译（会消耗翻译额度）。"
+                        else -> "将忽略已有译文，重新翻译作品标题（会消耗翻译额度）。"
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    retranslateConfirm = null
+                    when (target) {
+                        "names" -> translateFileNames(force = true)
+                        "preview" -> translatePreview(force = true)
+                        else -> translateTitle(force = true)
+                    }
+                }) { Text("重新翻译") }
+            },
+            dismissButton = { TextButton(onClick = { retranslateConfirm = null }) { Text("取消") } }
         )
     }
 }
@@ -682,23 +980,16 @@ private fun collectSubtitleMap(nodes: List<Track>): Map<String, String> {
                 if (title.isNotBlank() && !siblingByTitle.containsKey(title)) siblingByTitle[title] = t.mediaStreamUrl!!
             }
         }
+        val siblingTitles = siblingByTitle.keys.toList()
+        val allTitles = textByTitle.keys.toList()
         for (a in list) {
             if (a.type != "audio") continue
             val hash = a.hash ?: continue
             val audioTitle = a.title ?: continue
-            var url: String? = null
-            // 1) 同级目录同名字幕
-            for (name in subtitleNamesFor(audioTitle)) {
-                url = siblingByTitle[name]
-                if (url != null) break
-            }
-            // 2) 跨目录同名回退
-            if (url == null) {
-                for (name in subtitleNamesFor(audioTitle)) {
-                    url = textByTitle[name]
-                    if (url != null) break
-                }
-            }
+            // 1) 同级目录（匹配规则见 util/SubtitleMatch：全名 / 基名 / 语言后缀 / 去括号归一化，扩展名 lrc>vtt>srt>ass>ssa>txt）
+            val sibling = SubtitleMatch.best(audioTitle, siblingTitles)?.let { siblingByTitle[it] }
+            // 2) 跨目录回退（字幕单独放在 `字幕/` 这类目录里）
+            val url = sibling ?: SubtitleMatch.best(audioTitle, allTitles)?.let { textByTitle[it] }
             if (url != null) map[hash] = url
         }
         for (t in list) {
@@ -709,26 +1000,19 @@ private fun collectSubtitleMap(nodes: List<Track>): Map<String, String> {
     return map
 }
 
-/**
- * 音频的字幕候选文件名 —— 直接用 `util/Playable.kt` 里导出侧也共用的那一份实现，
- * 避免"播放能匹配到、导出匹配不到"这类不一致。
- */
-private fun subtitleNamesFor(audioTitle: String): List<String> =
-    io.github.zyakusen.tsukiyo.util.subtitleNamesFor(audioTitle)
-
 /** 在已下载文件中查找与音频匹配的本地字幕文件（同级目录优先，再跨目录回退）。 */
 private fun localSubtitleFor(audioTitle: String, folderPath: String, downloads: List<DownloadItem>): String? {
-    val names = subtitleNamesFor(audioTitle)
-    val done = downloads.filter {
-        it.status == DownloadItem.STATUS_DONE && it.localPath != null && it.title in names
+    fun pick(sameFolderOnly: Boolean): DownloadItem? {
+        val pool = downloads.filter {
+            it.status == DownloadItem.STATUS_DONE && it.localPath != null &&
+                SubtitleMatch.isSubtitle(it.title) &&
+                (!sameFolderOnly || it.folderPath == folderPath)
+        }
+        val bestTitle = SubtitleMatch.best(audioTitle, pool.map { it.title }) ?: return null
+        return pool.firstOrNull { it.title == bestTitle }
     }
-    fun resolve(items: List<DownloadItem>): String? =
-        items.sortedBy { names.indexOf(it.title) }
-            .mapNotNull { it.localPath?.let(::File) }
-            .firstOrNull { it.exists() }
-            ?.let { Uri.fromFile(it).toString() }
-    resolve(done.filter { it.folderPath == folderPath })?.let { return it }
-    return resolve(done)
+    return (pick(true) ?: pick(false))?.localPath?.let(::File)?.takeIf { it.exists() }
+        ?.let { Uri.fromFile(it).toString() }
 }
 
 private suspend fun fetchText(url: String?): String = withContext(Dispatchers.IO) {
@@ -761,9 +1045,16 @@ private fun openPdfFile(context: android.content.Context, file: File) {
     }
 }
 
+/** 从文件名取扩展名（小写、不含点）；没有则返回空串。 */
+private fun titleExtension(title: String): String {
+    val i = title.lastIndexOf('.')
+    return if (i > 0 && i < title.length - 1) title.substring(i + 1).lowercase() else ""
+}
+
 @Composable
 private fun FileRow(
     track: Track,
+    displayTitle: String,
     downloaded: Boolean,
     onEnterFolder: () -> Unit,
     onPlayAudio: () -> Unit,
@@ -807,7 +1098,18 @@ private fun FileRow(
             Icon(icon, null, tint = iconTint, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
-                Text(track.title ?: "", maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    displayTitle.ifBlank { track.title ?: "" },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    // 译文用主题色，和原文一眼能区分（与标题一致）
+                    color = if (displayTitle.isNotBlank() && displayTitle != track.title) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    style = MaterialTheme.typography.bodySmall
+                )
                 if (!isFolder) {
                     Row {
                         track.extension().takeIf { it.isNotBlank() }?.let {
@@ -920,13 +1222,60 @@ private fun AddToPlaylistDialog(playlists: List<Playlist>, onDismiss: () -> Unit
 // 收藏页的长按也要用同一个弹窗，所以做成公共组件）。
 
 @Composable
-private fun TextPreviewDialog(content: String, onDismiss: () -> Unit) {
+private fun TextPreviewDialog(
+    content: String,
+    translatedContent: String?,
+    showTranslated: Boolean,
+    translating: Boolean,
+    onToggleTranslate: () -> Unit,
+    onRetranslate: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val shown = if (showTranslated && translatedContent != null) translatedContent else content
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("字幕 / 文本预览") },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("字幕 / 文本预览", modifier = Modifier.weight(1f))
+                // 右上角：点一下翻译/切换原文与译文；长按 = 忽略缓存重译
+                Box(
+                    Modifier.size(36.dp).pointerInput(showTranslated, translating) {
+                        detectTapGestures(
+                            onTap = { onToggleTranslate() },
+                            onLongPress = { onRetranslate() }
+                        )
+                    },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (translating) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            Icons.Filled.Translate,
+                            contentDescription = if (showTranslated) "显示原文" else "翻译",
+                            tint = if (showTranslated) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        },
         text = {
             Column(Modifier.fillMaxWidth().height(400.dp)) {
-                Text(content, style = MaterialTheme.typography.bodySmall, modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()))
+                if (showTranslated) {
+                    Text(
+                        if (translating) "翻译中…（已先显示翻好的部分）" else "译文（长按右上角按钮可重译）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                Text(
+                    shown,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                )
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
@@ -1077,14 +1426,15 @@ private fun galleryImageFileName(model: Any?): String {
 @Composable
 private fun PathBreadcrumb(
     path: List<Track>,
-    onJump: (List<Track>) -> Unit
+    onJump: (List<Track>) -> Unit,
+    displayOf: (Track) -> String = { it.title ?: "" }
 ) {
     // 直接构造（不 remember）：路径只有几级、每级一个 Pair，开销可忽略；
     // 若用 remember(path) 则每次重组都要对 Track 做深度相等比较，反而更贵。
     val crumbs: List<Pair<String, List<Track>>> =
         listOf<Pair<String, List<Track>>>("根目录" to emptyList()) +
             path.mapIndexed { i, t ->
-                ((t.title ?: "").ifBlank { "未命名" }) to path.take(i + 1)
+                displayOf(t).ifBlank { "未命名" } to path.take(i + 1)
             }
     val sepColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
 

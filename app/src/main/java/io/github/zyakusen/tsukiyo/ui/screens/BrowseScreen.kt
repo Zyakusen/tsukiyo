@@ -61,6 +61,7 @@ import io.github.zyakusen.tsukiyo.ui.components.LoadingIndicator
 import io.github.zyakusen.tsukiyo.ui.components.TopBar
 import io.github.zyakusen.tsukiyo.ui.components.WorkCard
 import io.github.zyakusen.tsukiyo.ui.navigation.Routes
+import io.github.zyakusen.tsukiyo.util.ImageRefresh
 import kotlinx.coroutines.launch
 
 @Composable
@@ -103,7 +104,12 @@ fun BrowseScreen(navController: NavHostController) {
         TopBar(
             title = "Tsukiyo",
             actions = {
-                IconButton(onClick = { vm.refreshCurrentPage(); refreshFlag++ }) {
+                IconButton(onClick = {
+                    vm.refreshCurrentPage()
+                    refreshFlag++
+                    // 同时让封面重新发请求：失败过的封面不会自己重试，否则手动刷新也会看起来"没反应"
+                    ImageRefresh.bump()
+                }) {
                     Icon(Icons.Filled.Refresh, contentDescription = "刷新")
                 }
                 IconButton(onClick = { navController.navigate(Routes.HISTORY) }) {
@@ -146,7 +152,10 @@ fun BrowseScreen(navController: NavHostController) {
             }
         }
 
-        val gridState = rememberLazyGridState()
+        // rememberSaveable：从作品详情返回时保留首页/列表的滚动位置（导航会重建组合）
+        val gridState = androidx.compose.runtime.saveable.rememberSaveable(
+            saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver
+        ) { androidx.compose.foundation.lazy.grid.LazyGridState() }
         val scrollSignal by container.homeScrollToTopSignal.collectAsState()
         LaunchedEffect(scrollSignal) {
             if (scrollSignal > 0) gridState.scrollToItem(0)

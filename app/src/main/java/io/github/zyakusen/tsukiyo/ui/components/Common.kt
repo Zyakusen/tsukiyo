@@ -60,6 +60,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import io.github.zyakusen.tsukiyo.data.model.Work
 import io.github.zyakusen.tsukiyo.player.PlayerManager
+import io.github.zyakusen.tsukiyo.util.ImageRefresh
 import io.github.zyakusen.tsukiyo.util.PagingState
 import io.github.zyakusen.tsukiyo.util.formatCount
 import kotlinx.coroutines.delay
@@ -91,10 +92,11 @@ fun CoverImage(
     val context = LocalContext.current
     // 封面来自 CDN 原图（0.44–2.7MB/张，无缩略图接口），一页 40 张要排队，偶发超时/限流很常见；
     // 而**失败的请求不会被 Coil 缓存**，所以"切回这一页还是刚才那几张没出来、得等一会儿"。
-    // 这里对失败自动重试最多 2 次（间隔 1.2s）：必须换一个请求（加参数）Coil 才会真的重发，
-    // 直接重组是没用的（同样的 model 会命中"已失败"状态）。
+    // 这里对失败自动重试最多 2 次（间隔 1.2s）；另外网络变化 / 手动刷新时 [ImageRefresh] 会 bump，
+    // 让已经灰掉的封面重新发请求（否则它们会一直停在错误状态，只能重启应用才恢复）。
     var retryKey by remember(url) { mutableStateOf(0) }
     var failed by remember(url) { mutableStateOf(false) }
+    val refreshKey by ImageRefresh.key.collectAsState()
     LaunchedEffect(url, failed, retryKey) {
         if (failed && retryKey < 2) {
             delay(1200)
@@ -109,9 +111,9 @@ fun CoverImage(
     ) {
         if (url != null) {
             AsyncImage(
-                model = if (retryKey == 0) url else ImageRequest.Builder(context)
+                model = if (retryKey == 0 && refreshKey == 0) url else ImageRequest.Builder(context)
                     .data(url)
-                    .setParameter("coverRetry", retryKey)
+                    .setParameter("coverRetry", "$retryKey/$refreshKey")
                     .build(),
                 contentDescription = contentDescription,
                 modifier = Modifier
@@ -358,7 +360,10 @@ fun <T> PagedGrid(
     key: ((T) -> Any)? = null,
     itemContent: @Composable (T) -> Unit
 ) {
-    val gridState: LazyGridState = rememberLazyGridState()
+    // 用 rememberSaveable：离开列表页（进作品详情再返回）时保留滚动位置，而不是回到顶部
+    val gridState: LazyGridState = androidx.compose.runtime.saveable.rememberSaveable(
+        saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver
+    ) { androidx.compose.foundation.lazy.grid.LazyGridState() }
     val scope = rememberCoroutineScope()
 
     // 首次加载（列表还空着）→ 整页居中的加载圈；以前这里是空白，用户不知道在加载

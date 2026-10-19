@@ -7,6 +7,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +34,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -43,11 +50,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import io.github.zyakusen.tsukiyo.data.SettingsStore
 import io.github.zyakusen.tsukiyo.ui.LocalContainer
+import io.github.zyakusen.tsukiyo.ui.components.MiddleEllipsisText
+import io.github.zyakusen.tsukiyo.ui.components.SegmentedControl
 import io.github.zyakusen.tsukiyo.ui.components.TopBar
 import io.github.zyakusen.tsukiyo.ui.components.UpdateDialog
 import io.github.zyakusen.tsukiyo.util.UpdateInfo
@@ -104,40 +115,70 @@ fun SettingsScreen(navController: NavHostController) {
         }
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-    ) {
+    Column(Modifier.fillMaxSize()) {
+        // 顶栏固定在顶部：下滑内容时不会被一起卷走
         TopBar("设置", onBack = { navController.popBackStack() })
 
-        SectionTitle("账号")
-        Row(
-            Modifier.fillMaxWidth().clickable { navController.navigate(io.github.zyakusen.tsukiyo.ui.navigation.Routes.LOGIN) }.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
         ) {
-            Text(
-                if (auth.isRealUser) "当前用户：${auth.userName}" else "点击登录 / 注册",
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.weight(1f)
-            )
-            Icon(Icons.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (auth.isRealUser) {
+
+        SectionTitle("账号")
+        // 账号卡片：头像（用户名首字母）+ 名字 + 状态副标题，比一行"当前用户：xxx"更像设置项
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .clickable { navController.navigate(io.github.zyakusen.tsukiyo.ui.navigation.Routes.LOGIN) }
+        ) {
             Row(
-                Modifier.fillMaxWidth().clickable { showChangePassword = true }.padding(horizontal = 16.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("修改密码", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                // 头像：有用户名取首字母，未登录用"访客"
+                val displayName = if (auth.isRealUser) auth.userName else "访客"
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        displayName.take(1).uppercase(),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        if (auth.isRealUser) "已登录" else "未登录 · 点击登录或注册",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Icon(Icons.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        if (auth.isRealUser) {
+            SettingsLinkCard("修改密码", onClick = { showChangePassword = true })
+        }
 
         SectionTitle("外观")
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp)
-        ) {
+        SettingsChipRow {
             items(listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色")) { (k, label) ->
                 SelectableChip(label, settings.themeMode == k) {
                     container.settingsStore.themeMode = k
@@ -153,49 +194,35 @@ fun SettingsScreen(navController: NavHostController) {
             )
         }
         if (settings.proxyEnabled) {
-            Row(
-                Modifier.fillMaxWidth().clickable { showProxy = true }.padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    if (settings.proxyServer.isBlank()) "配置代理" else "${settings.proxyProtocol.uppercase()} ${settings.proxyServer}:${settings.proxyPort}",
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.weight(1f)
-                )
-                Icon(Icons.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            SettingsLinkCard(
+                title = "配置代理",
+                subtitle = if (settings.proxyServer.isBlank()) "未填写服务器"
+                else "${settings.proxyProtocol.uppercase()} ${settings.proxyServer}:${settings.proxyPort}",
+                onClick = { showProxy = true }
+            )
         }
 
         SectionTitle("播放")
         SettingRow("音频质量") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("流畅", style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.width(12.dp))
-                Switch(
-                    checked = settings.audioQuality == SettingsStore.QUALITY_HIGH,
-                    onCheckedChange = { container.settingsStore.audioQuality = if (it) SettingsStore.QUALITY_HIGH else SettingsStore.QUALITY_LOW }
-                )
-                Spacer(Modifier.width(12.dp))
-                Text("高音质", style = MaterialTheme.typography.bodyMedium)
-            }
+            SegmentedControl(
+                options = listOf("流畅", "高音质"),
+                selectedIndex = if (settings.audioQuality == SettingsStore.QUALITY_HIGH) 1 else 0,
+                onSelect = { index ->
+                    container.settingsStore.audioQuality =
+                        if (index == 1) SettingsStore.QUALITY_HIGH else SettingsStore.QUALITY_LOW
+                }
+            )
         }
 
         SectionTitle("跳转时长")
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp)
-        ) {
+        SettingsChipRow {
             items(listOf(5, 10, 15, 30, 60)) { s ->
                 SelectableChip("前进 ${s} 秒", settings.forwardSeekSeconds == s) {
                     container.settingsStore.forwardSeekSeconds = s
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp)
-        ) {
+        SettingsChipRow {
             items(listOf(5, 10, 15, 30, 60)) { s ->
                 SelectableChip("后退 ${s} 秒", settings.rewindSeekSeconds == s) {
                     container.settingsStore.rewindSeekSeconds = s
@@ -210,58 +237,59 @@ fun SettingsScreen(navController: NavHostController) {
                 onCheckedChange = { container.settingsStore.smartPathEnabled = it }
             )
         }
-        Text(
-            "效果音偏好",
-            style = MaterialTheme.typography.bodyLarge,
-            color = if (settings.smartPathEnabled) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-            modifier = Modifier.padding(start = 16.dp, top = 4.dp)
-        )
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 4.dp)
-        ) {
-            items(
-                listOf(
-                    SettingsStore.SE_MODE_ANY to "不限",
-                    SettingsStore.SE_MODE_WITH to "优先含 SE",
-                    SettingsStore.SE_MODE_WITHOUT to "优先无 SE"
-                )
-            ) { (key, label) ->
-                SelectableChip(label, settings.seMode == key, enabled = settings.smartPathEnabled) {
-                    container.settingsStore.seMode = key
+        // 效果音偏好（标签 + chips + 说明）合成一张卡片
+        SettingsCard {
+            Text(
+                "效果音偏好",
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (settings.smartPathEnabled) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            )
+            Spacer(Modifier.height(8.dp))
+            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(
+                    listOf(
+                        SettingsStore.SE_MODE_ANY to "不限",
+                        SettingsStore.SE_MODE_WITH to "优先含 SE",
+                        SettingsStore.SE_MODE_WITHOUT to "优先无 SE"
+                    )
+                ) { (key, label) ->
+                    SelectableChip(label, settings.seMode == key, enabled = settings.smartPathEnabled) {
+                        container.settingsStore.seMode = key
+                    }
                 }
             }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "先确保进入正片目录，再按此偏好选择含/不含效果音的目录；未标注的作品默认视为含效果音。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
-        Text(
-            "先确保进入正片目录，再按此偏好选择含/不含效果音的目录；未标注的作品默认视为含效果音。",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
-        )
-        Text(
-            "音频类型偏好顺序",
-            style = MaterialTheme.typography.bodyLarge,
-            color = if (settings.smartPathEnabled) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-            modifier = Modifier.padding(start = 16.dp, top = 4.dp)
-        )
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 4.dp)
-        ) {
-            items(settings.audioTypeOrder) { type ->
-                val idx = settings.audioTypeOrder.indexOf(type)
-                SelectableChip("${idx + 1}. ${type.uppercase()}", idx == 0, enabled = settings.smartPathEnabled) {
-                    val newOrder = listOf(type) + settings.audioTypeOrder.filter { it != type }
-                    container.settingsStore.audioTypeOrder = newOrder
+        SettingsCard {
+            Text(
+                "音频类型偏好顺序",
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (settings.smartPathEnabled) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            )
+            Spacer(Modifier.height(8.dp))
+            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(settings.audioTypeOrder) { type ->
+                    val idx = settings.audioTypeOrder.indexOf(type)
+                    SelectableChip("${idx + 1}. ${type.uppercase()}", idx == 0, enabled = settings.smartPathEnabled) {
+                        val newOrder = listOf(type) + settings.audioTypeOrder.filter { it != type }
+                        container.settingsStore.audioTypeOrder = newOrder
+                    }
                 }
             }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "含/不含效果音确定后，再按此顺序选格式；以音频文件的真实扩展名为准，与目录名无关。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
-        Text(
-            "含/不含效果音确定后，再按此顺序选格式；以音频文件的真实扩展名为准，与目录名无关。",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
-        )
 
         SectionTitle("内容")
         SettingRow("显示 NSFW 封面") {
@@ -292,10 +320,7 @@ fun SettingsScreen(navController: NavHostController) {
         }
 
         SectionTitle("默认排序")
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp)
-        ) {
+        SettingsChipRow {
             items(sortOptions) { option ->
                 SelectableChip(option.label, settings.defaultSort == option.key) {
                     container.settingsStore.defaultSort = option.key
@@ -304,10 +329,7 @@ fun SettingsScreen(navController: NavHostController) {
         }
 
         SectionTitle("标签语言")
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp)
-        ) {
+        SettingsChipRow {
             items(io.github.zyakusen.tsukiyo.util.tagLanguageOptions) { (lang, label) ->
                 SelectableChip(label, settings.tagLanguage == lang) {
                     container.settingsStore.tagLanguage = lang
@@ -315,42 +337,58 @@ fun SettingsScreen(navController: NavHostController) {
             }
         }
 
-        SectionTitle("下载")
-        Row(
-            Modifier.fillMaxWidth().clickable { exportDirLauncher.launch(null) }.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                if (settings.exportDirUri.isBlank()) "导出目录：未设置" else "导出目录：${exportDirDisplayName(settings.exportDirUri)}",
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.weight(1f)
+        SectionTitle("翻译")
+        // 目标语言：本地 state（直接读 SettingsStore 属性 Compose 观察不到，点了不刷新）
+        var targetLang by remember { mutableStateOf(container.settingsStore.translateTarget) }
+        SettingRow("目标语言") {
+            SegmentedControl(
+                options = listOf("简体中文", "繁體中文"),
+                selectedIndex = if (targetLang == "zh-hant") 1 else 0,
+                onSelect = {
+                    targetLang = if (it == 1) "zh-hant" else "zh-hans"
+                    container.settingsStore.translateTarget = targetLang
+                }
             )
-            Icon(Icons.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        SettingsLinkCard(
+            title = "翻译设置",
+            onClick = { navController.navigate(io.github.zyakusen.tsukiyo.ui.navigation.Routes.TRANSLATION) }
+        )
+
+        SectionTitle("下载")
+        // 导出目录：副标题是完整路径（中部省略），右侧只留箭头
+        val exportSegments = exportDirSegments(settings.exportDirUri)
+        SettingsLinkCard(
+            title = "导出目录",
+            subtitle = if (exportSegments.isEmpty()) "未设置" else exportSegments.joinToString(" / "),
+            onClick = { exportDirLauncher.launch(null) }
+        )
 
         SectionTitle("API 镜像")
-        SettingsStore.MIRRORS.forEach { mirror ->
-            Row(
-                Modifier.fillMaxWidth().clickable {
-                    container.switchBaseUrl(mirror)
-                    Toast.makeText(context, "已切换到 $mirror", Toast.LENGTH_SHORT).show()
-                }.padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                RadioButton(selected = settings.baseUrl == mirror, onClick = {
-                    container.switchBaseUrl(mirror)
-                    Toast.makeText(context, "已切换到 $mirror", Toast.LENGTH_SHORT).show()
-                })
-                Text(mirror, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp))
+        // 4 个镜像合成一张卡片，中间用细分隔线
+        SettingsCard {
+            SettingsStore.MIRRORS.forEachIndexed { index, mirror ->
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        container.switchBaseUrl(mirror)
+                        Toast.makeText(context, "已切换到 $mirror", Toast.LENGTH_SHORT).show()
+                    }.padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(selected = settings.baseUrl == mirror, onClick = {
+                        container.switchBaseUrl(mirror)
+                        Toast.makeText(context, "已切换到 $mirror", Toast.LENGTH_SHORT).show()
+                    })
+                    Text(mirror, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 4.dp))
+                }
+                if (index < SettingsStore.MIRRORS.lastIndex) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                }
             }
         }
 
         SectionTitle("缓存")
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("清理缓存（图片与接口缓存）", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        SettingRow("清理缓存") {
             TextButton(onClick = {
                 scope.launch {
                     val freed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -363,42 +401,43 @@ fun SettingsScreen(navController: NavHostController) {
         }
 
         SectionTitle("检查更新")
-        Row(
-            Modifier.fillMaxWidth().clickable(enabled = !checkingUpdate) { checkUpdate() }.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("检查更新", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-            if (checkingUpdate) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-            } else {
-                Icon(Icons.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        SettingsLinkCard(
+            title = "检查更新",
+            enabled = !checkingUpdate,
+            onClick = { checkUpdate() },
+            trailing = {
+                if (checkingUpdate) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
-        }
+        )
 
         SectionTitle("关于")
-        // 打开项目仓库（与下面几栏一样，最右侧用"打开外部页面"图标）
-        Row(
-            Modifier.fillMaxWidth().clickable {
+        SettingsLinkCard(
+            title = "打开项目",
+            onClick = {
                 runCatching {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PROJECT_URL)))
                 }
-            }.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("打开项目", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-            Icon(
-                Icons.AutoMirrored.Filled.OpenInNew,
-                contentDescription = "在浏览器中打开",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+            },
+            trailing = {
+                Icon(
+                    Icons.AutoMirrored.Filled.OpenInNew,
+                    contentDescription = "在浏览器中打开",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        )
         Text(
             "Tsukiyo（月夜）v$currentVersion\n数据来源：asmr.one\n仅供个人学习交流使用。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)
         )
         Spacer(Modifier.height(24.dp))
+    }
     }
 
     if (showChangePassword) {
@@ -509,14 +548,85 @@ private fun SectionTitle(text: String) {
     )
 }
 
+/**
+ * 设置项卡片：统一圆角/底色/内边距，与「账号」卡片完全一致。
+ * 设置页所有条目都用它包一层，视觉才统一。
+ */
+@Composable
+private fun SettingsCard(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    var m = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp)
+    if (onClick != null) m = m.clickable(onClick = onClick)
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(14.dp),
+        modifier = m
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            content = content
+        )
+    }
+}
+
+/** 卡片里的一行：标题 + 右侧控件。 */
 @Composable
 private fun SettingRow(label: String, content: @Composable () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-        content()
+    SettingsCard {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            content()
+        }
+    }
+}
+
+/** 可点击的"链接式"卡片：标题（可带副标题灰字）+ 右侧尾部控件。 */
+@Composable
+private fun SettingsLinkCard(
+    title: String,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    trailing: @Composable () -> Unit = {
+        Icon(Icons.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+) {
+    SettingsCard(onClick = if (enabled) onClick else null) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (enabled) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            trailing()
+        }
+    }
+}
+
+/** 卡片里的一组 chips（横向可滚动）。 */
+@Composable
+private fun SettingsChipRow(content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+    SettingsCard {
+        androidx.compose.foundation.lazy.LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            content = content
+        )
     }
 }
 
@@ -526,4 +636,22 @@ private fun exportDirDisplayName(uri: String): String {
     val decoded = Uri.decode(docId)
     val name = decoded.substringAfterLast(':')
     return if (name.isBlank()) "已设置" else name
+}
+
+/**
+ * SAF 目录 URI → 分段可读路径。
+ * `primary:我的/歌曲/音声` → `["内部存储", "我的", "歌曲", "音声"]`，界面用 ` / ` 连接显示。
+ */
+private fun exportDirSegments(uri: String): List<String> {
+    if (uri.isBlank()) return emptyList()
+    val docId = runCatching { Uri.decode(uri.substringAfterLast('/')) }.getOrDefault("")
+    if (docId.isBlank()) return emptyList()
+    val afterColon = docId.substringAfter(':', docId)
+    val parts = afterColon.split('/').filter { it.isNotBlank() }
+    val root = when {
+        docId.startsWith("primary:") -> "内部存储"
+        docId.startsWith("home:") -> "文档"
+        else -> null
+    }
+    return (if (root != null) listOf(root) else emptyList()) + parts
 }

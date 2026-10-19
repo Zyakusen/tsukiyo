@@ -223,6 +223,55 @@ class SettingsStore(context: Context) {
         set(value) {
             prefs.edit().putString("ignoredUpdateVersion", value).apply()
         }
+
+    // ---------------------------------------------------------------- 翻译
+
+    /** 目标语言：`zh-hans`（简体）/ `zh-hant`（繁體）。 */
+    var translateTarget: String
+        get() = prefs.getString("translateTarget", "zh-hans") ?: "zh-hans"
+        set(value) {
+            prefs.edit().putString("translateTarget", value).apply()
+        }
+
+    /** 引擎：`off`（只用本地简繁规则）/ `openai`（OpenAI 兼容接口）。 */
+    var translateEngine: String
+        get() = prefs.getString("translateEngine", "off") ?: "off"
+        set(value) {
+            prefs.edit().putString("translateEngine", value).apply()
+        }
+
+    var translateBaseUrl: String
+        get() = prefs.getString("translateBaseUrl", "https://api.deepseek.com/v1") ?: "https://api.deepseek.com/v1"
+        set(value) {
+            prefs.edit().putString("translateBaseUrl", value).apply()
+        }
+
+    var translateApiKey: String
+        get() = prefs.getString("translateApiKey", "") ?: ""
+        set(value) {
+            prefs.edit().putString("translateApiKey", value).apply()
+        }
+
+    /** 模型名：**没有默认值**，必须从「拉取模型」的列表里选。 */
+    var translateModel: String
+        get() = prefs.getString("translateModel", "") ?: ""
+        set(value) {
+            prefs.edit().putString("translateModel", value).apply()
+        }
+
+    /** 术语表（`原文=译文` 多行）；未自定义时返回内置默认。 */
+    var translateGlossary: String
+        get() = prefs.getString("translateGlossary", null) ?: TranslationGlossary.DEFAULT
+        set(value) {
+            prefs.edit().putString("translateGlossary", value).apply()
+        }
+
+    /** 引擎是否可用（地址 + Key + 模型都要有）。 */
+    val isTranslateEngineReady: Boolean
+        get() = translateEngine == "openai" &&
+            translateBaseUrl.isNotBlank() &&
+            translateApiKey.isNotBlank() &&
+            translateModel.isNotBlank()
 }
 
 data class SettingsState(

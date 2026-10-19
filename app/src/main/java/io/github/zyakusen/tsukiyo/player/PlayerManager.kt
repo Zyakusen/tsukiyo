@@ -71,6 +71,20 @@ object PlayerManager {
 
     private var currentQueue: List<PlayableTrack> = emptyList()
     private var loadedSubtitleUrl: String? = null
+
+    /** 用户手动指定的字幕（覆盖自动匹配结果）；换曲时清空。 */
+    private var subtitleOverrideUrl: String? = null
+    private var subtitleOverrideTrackId: String? = null
+
+    /**
+     * "物化"的字幕文本（已翻译好的整份内容）。
+     *
+     * 用途：在作品详情页把字幕翻成译文后播放，应直接用译文；而**离开详情页**后页面里的
+     * 翻译状态就没了，所以把译文文本直接交给播放器，退出页面/锁屏都不受影响。
+     * 只对指定时的那一首有效，换曲自动失效。
+     */
+    private var subtitleTextOverride: String? = null
+    private var subtitleTextOverrideTrackId: String? = null
     private var appContext: Context? = null
     private var fallbackTried = false
     private var lastIndex = 0
@@ -325,7 +339,21 @@ object PlayerManager {
 
     private fun handleTrackChange() {
         val track = currentTrack()
-        val url = track?.subtitleUrl
+
+        // 0) 已物化的字幕文本（例如在详情页翻译好的译文）优先，且只对这一首有效
+        val textOverride = subtitleTextOverride.takeIf {
+            subtitleTextOverrideTrackId == track?.id && !it.isNullOrBlank()
+        }
+        if (textOverride != null) {
+            val lines = parseSubtitle(textOverride)
+            loadedSubtitleUrl = null
+            _uiState.value = _uiState.value.copy(subtitleLines = lines)
+            return
+        }
+
+        // 手动指定的字幕优先（只对指定时那一首生效，换曲自动失效）
+        val override = subtitleOverrideUrl.takeIf { subtitleOverrideTrackId == track?.id }
+        val url = override ?: track?.subtitleUrl
         if (url.isNullOrBlank()) {
             loadedSubtitleUrl = null
             _uiState.value = _uiState.value.copy(subtitleLines = emptyList(), currentSubtitle = null)
@@ -333,13 +361,14 @@ object PlayerManager {
         }
         if (url == loadedSubtitleUrl) return
         loadedSubtitleUrl = url
+        val subtitleSource = url
         scope.launch(Dispatchers.IO) {
             val content = runCatching {
-                if (url.startsWith("file://")) {
-                    val f = java.io.File(android.net.Uri.parse(url).path ?: "")
+                if (subtitleSource.startsWith("file://")) {
+                    val f = java.io.File(android.net.Uri.parse(subtitleSource).path ?: "")
                     if (f.exists()) f.readText() else null
                 } else {
-                    val req = Request.Builder().url(url).build()
+                    val req = Request.Builder().url(subtitleSource).build()
                     NetworkModule.authenticatedClient.newCall(req).execute().use { resp ->
                         if (resp.isSuccessful) resp.body?.string() else null
                     }
@@ -350,6 +379,46 @@ object PlayerManager {
         }
     }
 
+    /**
+     * 把**整份译文**交给播放器（"物化"）。
+     *
+     * 之后即使离开作品详情页、页面状态被销毁，播放中的字幕仍是译文；
+     * 换到别的曲目时自动失效（[trackId] 不匹配）。
+     */
+    fun setSubtitleTextOverride(text: String?, trackId: String?) {
+        subtitleTextOverride = text
+        subtitleTextOverrideTrackId = if (text.isNullOrBlank()) null else trackId
+        loadedSubtitleUrl = null
+        handleTrackChange()
+    }
+
+    /**
+     * 手动为**当前这首**指定字幕（null = 恢复自动匹配）。
+     *
+     * @param translatedText 这份字幕的**译文**（如果之前翻译过）。
+     *        传入后播放器直接用译文、不去读原文件 —— 这样"手动挑一份日文字幕"也能出中文。
+     *
+     * 换曲后自动失效，不会把上一首的字幕带到下一首。
+     */
+    fun setSubtitleOverride(url: String?, translatedText: String? = null) {
+        val track = currentTrack()
+        subtitleOverrideUrl = url
+        subtitleOverrideTrackId = if (url == null) null else track?.id
+        subtitleTextOverride = translatedText?.takeIf { it.isNotBlank() }
+        subtitleTextOverrideTrackId = if (subtitleTextOverride == null) null else track?.id
+        loadedSubtitleUrl = null
+        // 只重载字幕；不再顺手 publish()（避免与 ticker 抢写 state 造成"暂无播放内容"的瞬间）
+        handleTrackChange()
+    }
+
+    /** 当前播放器**正在使用**的字幕来源是不是这一份（自动匹配或手动指定都算）。 */
+    fun isUsingSubtitle(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val track = currentTrack() ?: return false
+        val effective = subtitleOverrideUrl.takeIf { subtitleOverrideTrackId == track.id } ?: track.subtitleUrl
+        return effective == url
+    }
+
     private fun currentTrack(): PlayableTrack? {
         val p = player ?: return null
         val idx = p.currentMediaItemIndex
@@ -358,7 +427,10 @@ object PlayerManager {
 
     private fun publish() {
         val p = player
+        // 播放器短暂为空（或 mediaItemIndex 处于 INDEX_UNSET 的瞬间）时 currentTrack() 会是 null，
+        // 直接写进 state 会让界面闪一下"暂无播放内容"。队列还在就沿用上一次的曲目。
         val current = currentTrack()
+            ?: _uiState.value.currentTrack?.takeIf { last -> currentQueue.any { it.id == last.id } }
         val positionMs = p?.currentPosition ?: 0L
         val currentSubtitle = if (_uiState.value.subtitleEnabled) {
             val lines = _uiState.value.subtitleLines

@@ -2,10 +2,12 @@ package io.github.zyakusen.tsukiyo.data
 
 import android.content.Context
 import io.github.zyakusen.tsukiyo.data.api.AsmrApi
+import io.github.zyakusen.tsukiyo.data.api.MirrorFailoverInterceptor
 import io.github.zyakusen.tsukiyo.data.api.NetworkModule
 import io.github.zyakusen.tsukiyo.data.repository.AsmrRepository
 import io.github.zyakusen.tsukiyo.download.DownloadManager
 import io.github.zyakusen.tsukiyo.player.PlayerManager
+import io.github.zyakusen.tsukiyo.util.ImageRefresh
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,6 +34,22 @@ class AppContainer(context: Context) {
     /** 首页「热门 / 推荐」两行的本地缓存（首帧先占位，请求回来再替换）。 */
     val homeFeedCache = HomeFeedCache(context)
 
+    /** 译文缓存 + 翻译入口（标题 / 文件名 / 字幕 / 文本预览共用）。 */
+    val translationStore = TranslationStore(context)
+    val zhConvert = io.github.zyakusen.tsukiyo.util.ZhConvert(context)
+    val translation: TranslationRepository by lazy { TranslationRepository(settingsStore, translationStore, zhConvert) }
+
+    /**
+     * 字幕文件的译文缓存（key = 字幕 URL）。
+     *
+     * 在预览里翻译过的字幕，之后在播放页长按字幕按钮**手动挑同一份**时，
+     * 播放器会用这份译文（否则它只会去读原始日文文件）。
+     */
+    val subtitleTranslations = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** 翻译显示状态（原文/译文）的生命周期管理。 */
+    val translationUi = TranslationUiStore()
+
     @Volatile
     lateinit var api: AsmrApi
 
@@ -57,16 +75,64 @@ class AppContainer(context: Context) {
     }
 
     init {
+        TranslationLog.init(context)
         applyNetworkConfig()
         repository = AsmrRepository({ api }, authManager, settingsStore, MetadataCache(context), WorkCache(context))
         downloadManager = DownloadManager(context, database.downloadDao())
         reviewStore = ReviewStore(database.reviewDao())
         historyStore = HistoryStore(database.historyDao())
+        registerNetworkWatcher()
+    }
+
+    /**
+     * 监听网络变化：恢复/切换网络后**重建网络栈**（新的连接池与分发器，顺手重新解析 DNS），
+     * 并让封面重新发请求。
+     *
+     * 背景：闲置一段时间（或从 Wi‑Fi 切到移动网络）后，OkHttp 的连接池里可能全是死连接，
+     * 加上 DNS 卡住时请求会**无限挂起**、占满分发器槽位，于是表现成
+     * "封面一直是灰的、点刷新没反应、进详情页无限加载，只有重启应用才好"。
+     */
+    private fun registerNetworkWatcher() {
+        runCatching {
+            val cm = appContext.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+            cm.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    // 回调在系统线程上，切到 IO 作用域再做重建
+                    scope.launch {
+                        runCatching {
+                            applyNetworkConfig()
+                            ImageRefresh.bump()
+                        }
+                    }
+                }
+            })
+        }
     }
 
     private fun applyNetworkConfig() {
         val settings = settingsStore.state.value
-        api = NetworkModule.build(settingsStore.baseUrl, authManager, settings, cacheDir)
+        api = NetworkModule.build(
+            settingsStore.baseUrl, authManager, settings, cacheDir,
+            extraInterceptors = listOf(
+                MirrorFailoverInterceptor(
+                    mirrors = { SettingsStore.MIRRORS },
+                    currentBase = { settingsStore.baseUrl },
+                    onSwitched = { url ->
+                        // 换到能用的镜像后：记下来 + 后台重建网络层（下次请求直接走新镜像，不再先超时一次），
+                        // 顺便让封面重新请求（失败过的封面不会自己重试）
+                        if (settingsStore.baseUrl != url) {
+                            settingsStore.baseUrl = url
+                            scope.launch {
+                                runCatching {
+                                    applyNetworkConfig()
+                                    ImageRefresh.bump()
+                                }
+                            }
+                        }
+                    }
+                )
+            )
+        )
         NetworkModule.rebuildDownloadClient(settings)
     }
 
@@ -124,8 +190,13 @@ class AppContainer(context: Context) {
                     val latency = withContext(Dispatchers.IO) {
                         runCatching {
                             val start = System.currentTimeMillis()
+                            // 探测用短超时：镜像不可达时不要占着探测槽位等 30~120 秒
+                            val probeClient = NetworkModule.downloadClient.newBuilder()
+                                .callTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+                                .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+                                .build()
                             val req = okhttp3.Request.Builder().url("${mirror}/api/health").build()
-                            NetworkModule.downloadClient.newCall(req).execute().use {
+                            probeClient.newCall(req).execute().use {
                                 if (it.isSuccessful) System.currentTimeMillis() - start else Long.MAX_VALUE
                             }
                         }.getOrDefault(Long.MAX_VALUE)

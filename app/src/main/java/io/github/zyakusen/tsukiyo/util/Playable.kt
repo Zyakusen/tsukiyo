@@ -70,18 +70,10 @@ fun baseName(title: String): String {
 }
 
 /**
- * 音频对应的字幕候选文件名。
- *
- *  * `音频全名 + .vtt/.srt/.lrc`：服务器常见的「字幕紧跟在音频名后」命名（如 `01 xxx.mp3.vtt`，
- *    也有社团直接给 `01 xxx.mp3.lrc`）；
- *  * `去掉音频扩展名 + .lrc/.srt`：社团自压的字幕（如 `01 xxx.lrc`）。
- *
- * **播放与导出共用这一份规则**，避免两边匹配逻辑不一致。
+ * 音频 ↔ 字幕的匹配规则已统一到 [SubtitleMatch]（播放 / 导出 / 手动指定字幕共用一份）。
+ * 旧的固定候选名列表已删除：它漏了最常见的「基名 + .vtt」，也认不出 `xxx.ja.lrc`
+ * 与 `（SE無し）` 这类括号标记，导致字幕明明就在同一作品里却不显示。
  */
-fun subtitleNamesFor(audioTitle: String): List<String> {
-    val base = baseName(audioTitle)
-    return listOf(audioTitle + ".vtt", audioTitle + ".srt", audioTitle + ".lrc", "$base.lrc", "$base.srt")
-}
 
 /** 解析 .lrc 字幕文本（支持 [mm:ss.cc] 与 [hh:mm:ss.cc] 两种时间戳）。 */
 fun parseLrc(content: String): List<LrcLine> {

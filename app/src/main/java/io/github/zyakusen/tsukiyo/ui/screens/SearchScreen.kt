@@ -19,6 +19,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -77,6 +79,8 @@ fun SearchScreen(navController: NavHostController) {
     }
 
     var showPicker by remember { mutableStateOf<FilterType?>(null) }
+    // 筛选区收起状态（rememberSaveable：进出详情页后保持）
+    var filtersCollapsed by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     // 长按筛选 chip → 询问是否收藏（只对标签/社团/声优有效）
     var favoriteTarget by remember { mutableStateOf<SearchFilter?>(null) }
     val favorites by container.tagFavorites.state.collectAsState()
@@ -100,6 +104,8 @@ fun SearchScreen(navController: NavHostController) {
             }
         )
 
+        // 收起/展开上方的搜索与筛选区（收起后只留排序栏，方便滑动浏览结果）
+        if (!filtersCollapsed) {
         OutlinedTextField(
             value = vm.keyword,
             onValueChange = { vm.updateKeyword(it) },
@@ -164,6 +170,8 @@ fun SearchScreen(navController: NavHostController) {
             }
         }
 
+        }
+
         Row(
             modifier = Modifier.padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -184,6 +192,13 @@ fun SearchScreen(navController: NavHostController) {
             IconButton(onClick = { vm.toggleSortAsc() }) {
                 Icon(Icons.Filled.SwapVert, "排序方向",
                     tint = if (vm.sortAsc) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            // 收起 / 展开：收起搜索框、筛选按钮与已选筛选，只留这一栏
+            IconButton(onClick = { filtersCollapsed = !filtersCollapsed }) {
+                Icon(
+                    if (filtersCollapsed) Icons.Filled.ExpandMore else Icons.Filled.ExpandLess,
+                    if (filtersCollapsed) "展开筛选" else "收起筛选"
+                )
             }
         }
 

@@ -70,6 +70,7 @@ import io.github.zyakusen.tsukiyo.ui.screens.SearchScreen
 import io.github.zyakusen.tsukiyo.ui.screens.SettingsScreen
 import io.github.zyakusen.tsukiyo.ui.screens.TagFavoritesScreen
 import io.github.zyakusen.tsukiyo.ui.screens.TagWorksScreen
+import io.github.zyakusen.tsukiyo.ui.screens.TranslationSettingsScreen
 import io.github.zyakusen.tsukiyo.ui.screens.VaWorksScreen
 import io.github.zyakusen.tsukiyo.ui.screens.WorkDetailScreen
 
@@ -103,6 +104,9 @@ object Routes {
     const val PLAYLISTS = "playlists"
     const val LOGIN = "login"
     const val SETTINGS = "settings"
+
+    /** 翻译设置（目标语言 / 引擎 / 术语表 / 缓存）。 */
+    const val TRANSLATION = "translation"
 }
 
 private data class TopLevelDestination(
@@ -313,6 +317,7 @@ fun AppNavHost(navController: NavHostController = rememberNavController()) {    
             ) { OpaqueScreen { PlayerScreen(navController) } }
             composable(Routes.LOGIN) { OpaqueScreen { LoginScreen(navController) } }
             composable(Routes.SETTINGS) { OpaqueScreen { SettingsScreen(navController) } }
+            composable(Routes.TRANSLATION) { OpaqueScreen { TranslationSettingsScreen(navController) } }
         }
     }
 

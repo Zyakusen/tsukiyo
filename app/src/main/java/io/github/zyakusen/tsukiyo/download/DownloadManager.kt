@@ -13,7 +13,7 @@ import io.github.zyakusen.tsukiyo.data.model.Work
 import io.github.zyakusen.tsukiyo.util.baseName
 import io.github.zyakusen.tsukiyo.util.isAudioFile
 import io.github.zyakusen.tsukiyo.util.isVideoFile
-import io.github.zyakusen.tsukiyo.util.subtitleNamesFor
+import io.github.zyakusen.tsukiyo.util.SubtitleMatch
 import io.github.zyakusen.tsukiyo.util.vttToLrc
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -289,19 +289,25 @@ class DownloadManager(
     }
 
     /**
-     * 找与音频匹配的已下载字幕，**规则与播放时完全一致**（同一份 `subtitleNamesFor`）：
-     *  ① 先在本级目录找同名候选（`xxx.mp3.vtt` / `xxx.srt` / `xxx.lrc` …）；
-     *  ② 找不到再在**同一作品的其他目录**里找 —— 有的社团把 lrc 单独放在一个文件夹里。
+     * 找与音频匹配的已下载字幕，**规则与播放时完全一致**（同一份 `SubtitleMatch`）：
+     *  ① 先在本级目录里按匹配规则挑最优（全名 / 基名 / 语言后缀 / 去括号归一化；
+     *     扩展名 lrc > vtt > srt > ass/ssa > txt）；
+     *  ② 找不到再在**同一作品的其他目录**里找 —— 有的社团把字幕单独放在一个文件夹里。
      */
     private fun subtitleItemFor(audio: DownloadItem, items: List<DownloadItem>): DownloadItem? {
-        val candidates = subtitleNamesFor(audio.title)
-        fun usable(it: DownloadItem) = it.id != audio.id &&
-            it.workId == audio.workId &&
-            it.status == DownloadItem.STATUS_DONE &&
-            !it.localPath.isNullOrBlank() &&
-            it.title in candidates
-        return items.firstOrNull { usable(it) && it.folderPath == audio.folderPath }
-            ?: items.firstOrNull { usable(it) }
+        fun pick(sameFolderOnly: Boolean): DownloadItem? {
+            val pool = items.filter {
+                it.id != audio.id &&
+                    it.workId == audio.workId &&
+                    it.status == DownloadItem.STATUS_DONE &&
+                    !it.localPath.isNullOrBlank() &&
+                    SubtitleMatch.isSubtitle(it.title) &&
+                    (!sameFolderOnly || it.folderPath == audio.folderPath)
+            }
+            val bestTitle = SubtitleMatch.best(audio.title, pool.map { it.title }) ?: return null
+            return pool.firstOrNull { it.title == bestTitle }
+        }
+        return pick(sameFolderOnly = true) ?: pick(sameFolderOnly = false)
     }
 
     private fun lrcFileName(audioTitle: String): String = baseName(audioTitle) + ".lrc"
