@@ -9,6 +9,10 @@ app/release.keystore
 captures/
 dist/
 
+# 本地实验 / 草稿目录（不参与版本管理）
+smartpath-lab/
+docs/
+
 # IDE
 .idea/
 *.iml
