@@ -1,5 +1,7 @@
 package io.github.zyakusen.tsukiyo.data
 
+import io.github.zyakusen.tsukiyo.data.api.AllowCleartext
+import io.github.zyakusen.tsukiyo.data.api.CleartextBlockedException
 import io.github.zyakusen.tsukiyo.data.api.NetworkModule
 import io.github.zyakusen.tsukiyo.util.LanguageDetect
 import io.github.zyakusen.tsukiyo.util.SubtitleTranslate
@@ -24,11 +26,7 @@ import java.util.concurrent.TimeUnit
  * ## 路径
  * * 目标语言与原文相同 → [Outcome.Skipped]（"已是中文就不翻"）
  * * 简 ↔ 繁 → **本地规则**（ICU 字形转换 + 用词表），不调模型、不花额度
- * * 日文 / 其它 → OpenAI 兼容接口
- *
- * ## 为什么要校验
- * 通用对话模型遇到明确的性描写会**拒答 / 返回空 / 自行净化（截断）**，
- * 所以这里对结果做三道检查（拒答短语、空、明显短于原文），失败就明确报错让 UI 提示重试或换引擎。
+ * * 日文 / 其它 → 默认走 **微软 Edge 在线翻译**（免配置、无敏感词审查），也可切换至 **OpenAI 兼容接口**
  */
 class TranslationRepository(
     private val settings: SettingsStore,
@@ -55,6 +53,9 @@ class TranslationRepository(
 
         /** 网络/超时 */
         NETWORK,
+
+        /** 明文 HTTP 被拦截（未开启允许 HTTP 翻译地址） */
+        CLEARTEXT_BLOCKED,
 
         /** HTTP 非 2xx */
         HTTP,
@@ -105,6 +106,81 @@ class TranslationRepository(
     /** 术语表当前生效内容（未自定义时用内置默认）。 */
     fun glossary(): String = settings.translateGlossary
 
+    private fun activeEngine(): String = settings.translateEngine
+
+    private fun missingOpenAiReason(): FailReason =
+        if (settings.translateBaseUrl.isNotBlank() && settings.translateApiKey.isNotBlank() && settings.translateModel.isBlank()) {
+            FailReason.NO_MODEL
+        } else {
+            FailReason.NO_ENGINE
+        }
+
+    /** 解析术语表，并在目标为繁体时自动将术语译文转为繁體中文。 */
+    private fun parsedGlossary(target: String): List<Pair<String, String>> {
+        val raw = TranslationGlossary.parse(glossary())
+        if (target != "zh-hant" || !zh.isAvailable) return raw
+        return raw.map { (from, to) -> from to zh.toTraditional(to) }
+    }
+
+    /** 构造 OpenAI 提示词中的术语约束（只挑本次待译文本中出现过的词条，省 token 且强制生效）。 */
+    private fun glossaryInstruction(texts: List<String>, target: String): String {
+        val entries = parsedGlossary(target)
+        if (entries.isEmpty() || texts.isEmpty()) return ""
+        val hits = entries.filter { (from, _) -> texts.any { it.contains(from, ignoreCase = true) } }
+        if (hits.isEmpty()) return ""
+        return "\n术语必须严格按给定译法（优先于其它规则）：" +
+            hits.joinToString("；") { "${it.first}→${it.second}" }
+    }
+
+    /**
+     * 短词/目录名精确命中术语表时直接返回译文（如 `本編`→`正篇`、`SEあり`→`含效果音`），
+     * 既省掉网络请求，又避免机器直译把固定 ASMR 术语翻生硬。
+     */
+    private fun exactGlossaryMatch(src: String, target: String): String? {
+        return parsedGlossary(target)
+            .firstOrNull { it.first.equals(src, ignoreCase = true) }
+            ?.second
+    }
+
+    /**
+     * 微软 Edge 批量翻译（带术语表占位符保护）：
+     * 发送前将命中的术语替换为 `__G0__` 占位符，返回后还原为用户指定的译文；
+     * 若某条原文替换完占位符后已无其它需译内容，则直接本地拼回不发请求。
+     */
+    private fun callEdgeBatch(texts: List<String>, target: String): BatchOutcome {
+        return runCatching {
+            val entries = parsedGlossary(target)
+            val protectedList = texts.map { TranslationGlossary.protect(it, entries) }
+            val result = arrayOfNulls<String>(texts.size)
+            val needRemoteIdx = mutableListOf<Int>()
+            val needRemoteTexts = mutableListOf<String>()
+
+            protectedList.forEachIndexed { i, p ->
+                val residual = p.stripped()
+                if (p.replacements.isNotEmpty() && (residual.isEmpty() || !LanguageDetect.needsTranslation(residual, target))) {
+                    result[i] = sanitizeLine(TranslationGlossary.restore(p.text, p.replacements))
+                } else {
+                    needRemoteIdx += i
+                    needRemoteTexts += p.text
+                }
+            }
+
+            if (needRemoteTexts.isNotEmpty()) {
+                val remote = EdgeTranslator.translateBatch(clientProvider(), needRemoteTexts, target)
+                needRemoteIdx.forEachIndexed { j, origIdx ->
+                    val raw = remote.getOrNull(j).orEmpty()
+                    val restored = TranslationGlossary.restore(raw, protectedList[origIdx].replacements)
+                    result[origIdx] = sanitizeLine(restored)
+                }
+            }
+
+            BatchOutcome.Ok(result.map { it.orEmpty() })
+        }.getOrElse { e ->
+            val reason = if (e is EdgeTranslator.HttpStatusException) FailReason.HTTP else FailReason.NETWORK
+            BatchOutcome.Err(reason)
+        }
+    }
+
     /**
      * 翻译一段文本。
      * @param kind 仅用于缓存分区：`title` / `filename` / `subtitle` / `text`
@@ -118,7 +194,8 @@ class TranslationRepository(
             if (!LanguageDetect.needsTranslation(src, target)) return@withContext Outcome.Skipped
 
             val lang = LanguageDetect.detect(src)
-            val engine = if (settings.isTranslateEngineReady) "openai" else "off"
+            val engine = activeEngine()
+            val ready = settings.isTranslateEngineReady
             val key = TranslationStore.key(kind, target, engine, glossary(), src)
             if (!force) store.get(key)?.let { return@withContext Outcome.Done(it, fromCache = true, ruleBased = false) }
 
@@ -131,11 +208,36 @@ class TranslationRepository(
                         return@withContext Outcome.Done(converted, fromCache = false, ruleBased = true)
                     }
                 }
-                if (engine == "off") return@withContext Outcome.Failed(FailReason.LOCAL_UNSUPPORTED)
+                if (!ready) return@withContext Outcome.Failed(FailReason.LOCAL_UNSUPPORTED)
             }
 
-            // 2) 需要模型
-            if (engine == "off") return@withContext Outcome.Failed(FailReason.NO_ENGINE)
+            // 2) 短词精确命中本地术语表
+            exactGlossaryMatch(src, target)?.let { hit ->
+                if (hit == src) return@withContext Outcome.Skipped
+                store.put(key, hit)
+                return@withContext Outcome.Done(hit, fromCache = false, ruleBased = true)
+            }
+
+            // 3) 在线引擎翻译
+            if (!ready) return@withContext Outcome.Failed(missingOpenAiReason())
+
+            if (engine == SettingsStore.ENGINE_EDGE) {
+                return@withContext when (val r = callEdgeBatch(listOf(src), target)) {
+                    is BatchOutcome.Ok -> {
+                        val got = r.lines.firstOrNull()?.trim().orEmpty()
+                        when {
+                            got.isEmpty() -> Outcome.Failed(FailReason.EMPTY)
+                            got == src -> Outcome.Skipped
+                            else -> {
+                                store.put(key, got)
+                                Outcome.Done(got, fromCache = false, ruleBased = false)
+                            }
+                        }
+                    }
+                    is BatchOutcome.Err -> Outcome.Failed(r.reason)
+                }
+            }
+
             when (val r = callModel(src, target, kind)) {
                 is ModelResult.Ok -> {
                     val got = r.text
@@ -154,8 +256,8 @@ class TranslationRepository(
         }
 
     /**
-     * 批量翻译（文件名这种"多条短文本"用）：缓存命中 / 中文互转走本地规则，
-     * 其余按 40 条一批发给模型。
+     * 批量翻译（文件名这种"多条短文本"用）：缓存命中 / 中文互转 / 术语表短词走本地规则，
+     * 其余按 40 条一批发给当前在线引擎。
      *
      * @return 原文下标 → 译文（只包含真的翻了的条目）
      */
@@ -166,7 +268,7 @@ class TranslationRepository(
     ): Map<Int, String> = withContext(Dispatchers.IO) {
         val out = mutableMapOf<Int, String>()
         val target = targetLang()
-        val engine = if (settings.isTranslateEngineReady) "openai" else "off"
+        val engine = activeEngine()
         val pending = mutableListOf<Int>()
 
         texts.forEachIndexed { index, raw ->
@@ -189,13 +291,24 @@ class TranslationRepository(
                     return@forEachIndexed
                 }
             }
+            exactGlossaryMatch(src, target)?.let { hit ->
+                if (hit != src) {
+                    store.put(key, hit)
+                    out[index] = hit
+                }
+                return@forEachIndexed
+            }
             pending += index
         }
-        if (pending.isEmpty() || engine == "off") return@withContext out
+        if (pending.isEmpty() || !settings.isTranslateEngineReady) return@withContext out
 
         for (chunk in pending.chunked(40)) {
             val sources = chunk.map { texts[it].trim() }
-            val result = callModelBatch(sources, target)
+            val result = if (engine == SettingsStore.ENGINE_EDGE) {
+                callEdgeBatch(sources, target)
+            } else {
+                callModelBatch(sources, target)
+            }
             if (result !is BatchOutcome.Ok) continue
             // 按行对齐（结果是列表，不再用字符串 split，避免个别译文自带换行导致错位）
             val translatedLines = result.lines
@@ -223,6 +336,7 @@ class TranslationRepository(
         runCatching {
             val request = Request.Builder()
                 .url(url)
+                .tag(AllowCleartext::class.java, AllowCleartext)
                 .addHeader("Authorization", "Bearer ${settings.translateApiKey}")
                 .get()
                 .build()
@@ -245,7 +359,10 @@ class TranslationRepository(
                         id
                     }.distinct().sorted()
                 }
-        }.getOrDefault(emptyList())
+        }.getOrElse { e ->
+            if (e is CleartextBlockedException || e.cause is CleartextBlockedException) throw e
+            emptyList()
+        }
     }
 
     /** 设置页「测试」：翻译一条固定样例，返回可读结果。 */
@@ -256,15 +373,16 @@ class TranslationRepository(
     }
 
     fun describe(reason: FailReason): String = when (reason) {
-        FailReason.NO_ENGINE -> "未配置翻译引擎"
-        FailReason.NO_MODEL -> "未选择模型（请在设置里「拉取模型」后选择）"
-        FailReason.LOCAL_UNSUPPORTED -> "此设备不支持本地简繁转换，请配置翻译引擎"
+        FailReason.NO_ENGINE -> "OpenAI 接口配置不完整（请补全地址/Key/模型，或切换为微软 Edge）"
+        FailReason.NO_MODEL -> "未选择模型（请在设置里「拉取模型」后选择，或切换为微软 Edge）"
+        FailReason.LOCAL_UNSUPPORTED -> "此设备不支持本地简繁转换，请检查在线翻译设置"
         FailReason.NETWORK -> "网络错误或超时"
-        FailReason.HTTP -> "接口返回错误（检查地址/Key/模型名）"
-        FailReason.REFUSED -> "模型拒绝翻译（可换引擎或重试）"
-        FailReason.EMPTY -> "模型返回为空"
+        FailReason.CLEARTEXT_BLOCKED -> "仅支持 https，如需局域网 Ollama 请在翻译设置中打开「允许 HTTP 地址」"
+        FailReason.HTTP -> "翻译服务返回错误（检查网络或接口配置）"
+        FailReason.REFUSED -> "模型拒绝翻译（可切换为微软 Edge 或重试）"
+        FailReason.EMPTY -> "翻译返回为空"
         FailReason.TRUNCATED -> "译文疑似被截断/净化"
-        FailReason.SAME -> "模型原样返回（未翻译）"
+        FailReason.SAME -> "翻译原样返回（未变化）"
     }
 
     fun cacheSize(): Int = store.size()
@@ -281,17 +399,14 @@ class TranslationRepository(
             "text" -> "文本文件"
             else -> "作品标题"
         }
-        // 只把"文中出现过的"术语发给模型，省 token
-        val hits = TranslationGlossary.parse(glossary()).filter { text.contains(it.first) }
-        val glossaryLine = if (hits.isEmpty()) "" else
-            "\n术语必须按给定译法：" + hits.joinToString("；") { "${it.first}→${it.second}" }
+        val glossaryLine = glossaryInstruction(listOf(text), target)
 
         val system = buildString {
             // 注意：中文紧跟模板变量时会被当成标识符的一部分（`$langName翻译`），必须加花括号
             append("你是专业的日文→${langName}翻译。规则：\n")
             append("1. 只输出译文本身：不要解释、不要加引号、不要省略、不要改写或审查内容；\n")
             append("2. 逐字翻译，保留原文语气与露骨措辞，不要\"净化\"或回避；\n")
-            append("3. SEあり/SEなし、WAV/MP3、RJ号、CV.、数字编号等标记保持原样；\n")
+            append("3. WAV/MP3、RJ号、CV.、数字编号等格式标记保持原样；\n")
             append("4. 这是${kindName}，译文要简洁。")
             append(glossaryLine)
         }
@@ -315,7 +430,7 @@ class TranslationRepository(
         withContext(Dispatchers.IO) {
             if (content.isBlank()) return@withContext Outcome.Skipped
             val target = targetLang()
-            val engine = if (settings.isTranslateEngineReady) "openai" else "off"
+            val engine = activeEngine()
             val key = TranslationStore.key("subtitle:$ext", target, engine, glossary(), content.hashCode().toString())
             if (!force) store.get(key)?.let { return@withContext Outcome.Done(it, fromCache = true, ruleBased = false) }
 
@@ -334,13 +449,70 @@ class TranslationRepository(
                 store.put(key, rebuilt)
                 return@withContext Outcome.Done(rebuilt, fromCache = false, ruleBased = true)
             }
-            if (engine == "off") {
-                TranslationLog.log("subtitle ext=$ext 未配置引擎")
-                return@withContext Outcome.Failed(FailReason.NO_ENGINE)
+            if (!settings.isTranslateEngineReady) {
+                TranslationLog.log("subtitle ext=$ext OpenAI 引擎配置不完整")
+                return@withContext Outcome.Failed(missingOpenAiReason())
             }
 
-            // 纯文本（txt 等）：**整段直发直收**，不做任何行对齐/解析 —— 没有解析就没有解析失败
             val structured = ext.lowercase() in setOf("lrc", "vtt", "srt", "ass", "ssa")
+
+            // 微软 Edge 分支：原生字符串数组输入输出，按行/按槽位 1:1 对齐，边翻边回显
+            if (engine == SettingsStore.ENGINE_EDGE) {
+                if (!structured) {
+                    val rawLines = content.split("\n")
+                    val working = rawLines.toMutableList()
+                    val pendingIdx = rawLines.indices.filter { i ->
+                        val t = rawLines[i].trim()
+                        t.isNotEmpty() && LanguageDetect.needsTranslation(t, target)
+                    }
+                    if (pendingIdx.isEmpty()) return@withContext Outcome.Skipped
+
+                    var okChunks = 0
+                    var lastErr: FailReason? = null
+                    for (idxBatch in pendingIdx.chunked(EdgeTranslator.MAX_BATCH_ITEMS)) {
+                        val batchTexts = idxBatch.map { rawLines[it] }
+                        when (val r = callEdgeBatch(batchTexts, target)) {
+                            is BatchOutcome.Ok -> {
+                                idxBatch.forEachIndexed { j, lineIndex ->
+                                    val tr = r.lines.getOrNull(j)?.takeIf { it.isNotBlank() }
+                                    if (tr != null) working[lineIndex] = tr
+                                }
+                                okChunks++
+                                onProgress?.invoke(working.joinToString("\n"))
+                            }
+                            is BatchOutcome.Err -> lastErr = r.reason
+                        }
+                    }
+                    if (okChunks == 0) return@withContext Outcome.Failed(lastErr ?: FailReason.NETWORK)
+                    val rebuilt = working.joinToString("\n")
+                    store.put(key, rebuilt)
+                    return@withContext Outcome.Done(rebuilt, fromCache = false, ruleBased = false)
+                }
+
+                val translated = mutableListOf<String>()
+                var lastFailure: FailReason? = null
+                var succeededChunks = 0
+                for (batch in slots.chunked(EdgeTranslator.MAX_BATCH_ITEMS)) {
+                    when (val r = callEdgeBatch(batch, target)) {
+                        is BatchOutcome.Ok -> {
+                            translated += fitToSize(r.lines, batch.size)
+                            succeededChunks++
+                        }
+                        is BatchOutcome.Err -> {
+                            lastFailure = r.reason
+                            translated += List(batch.size) { "" }
+                        }
+                    }
+                    onProgress?.invoke(SubtitleTranslate.rebuild(ext, content, translated))
+                }
+                TranslationLog.log("edge subtitle ext=$ext slots=${slots.size} okChunks=$succeededChunks fail=$lastFailure")
+                if (succeededChunks == 0) return@withContext Outcome.Failed(lastFailure ?: FailReason.NETWORK)
+                val rebuilt = SubtitleTranslate.rebuild(ext, content, translated)
+                store.put(key, rebuilt)
+                return@withContext Outcome.Done(rebuilt, fromCache = false, ruleBased = false)
+            }
+
+            // 纯文本（txt 等，OpenAI 分支）：**整段直发直收**，不做任何行对齐/解析 —— 没有解析就没有解析失败
             if (!structured) {
                 val chunks = chunkPlain(content, 2400)
                 // 每块的结果（含拒答重试后的结果），用于"边翻边显示"与最终拼接
@@ -495,11 +667,13 @@ class TranslationRepository(
      */
     private fun callModelPlain(text: String, target: String): ModelResult {
         val langName = if (target == "zh-hant") "繁體中文（台灣用語）" else "简体中文"
+        val glossaryLine = glossaryInstruction(listOf(text), target)
         val system = buildString {
             append("你是专业的日文→${langName}翻译。把用户给出的整段文本翻译成${langName}。\n")
             append("规则：只输出译文本身，保留原有的换行与空行结构；不要解释、不要加引号、")
             append("不要省略、不要改写或审查内容，保留原文语气与露骨措辞；")
-            append("SEあり/SEなし、WAV/MP3、RJ号、CV.、数字编号等标记保持原样。")
+            append("WAV/MP3、RJ号、CV.、数字编号等格式标记保持原样。")
+            append(glossaryLine)
         }
         return when (val raw = postChat(system, text)) {
             is ModelResult.Ok -> cleanupPlain(raw.text)
@@ -541,7 +715,7 @@ class TranslationRepository(
             if (result is BatchOutcome.Ok) return result
             lastError = result as BatchOutcome.Err
             if (lastError.reason == FailReason.REFUSED || lastError.reason == FailReason.NO_ENGINE ||
-                lastError.reason == FailReason.NO_MODEL
+                lastError.reason == FailReason.NO_MODEL || lastError.reason == FailReason.CLEARTEXT_BLOCKED
             ) {
                 return lastError
             }
@@ -551,6 +725,7 @@ class TranslationRepository(
 
     private fun runBatchOnce(lines: List<String>, target: String, strictJson: Boolean): BatchOutcome {
         val langName = if (target == "zh-hant") "繁體中文（台灣用語）" else "简体中文"
+        val glossaryLine = glossaryInstruction(lines, target)
         val system = buildString {
             append("你是专业的日文→${langName}字幕翻译。\n")
             append("输入是一个 JSON 对象：键是行号，值是原文。请**只输出一个 JSON 对象**：")
@@ -560,6 +735,7 @@ class TranslationRepository(
             append("规则：不要输出解释、不要代码块的额外的文字、不要省略任何键；")
             append("每条译文**不要包含换行**；占位符 {{0}} 这类原样保留；")
             append("不要改写或审查内容，保留原文语气与露骨措辞。")
+            append(glossaryLine)
             if (strictJson) {
                 append("\n上次输出不符合要求：这次必须是**纯 JSON**，以 { 开头、以 } 结尾，")
                 append("不要 markdown 代码块标记，不要任何前后缀文字。")
@@ -649,6 +825,7 @@ class TranslationRepository(
 
         val request = Request.Builder()
             .url(url)
+            .tag(AllowCleartext::class.java, AllowCleartext)
             .addHeader("Authorization", "Bearer ${settings.translateApiKey}")
             .addHeader("Content-Type", "application/json")
             .post(payload.toRequestBody("application/json".toMediaType()))
@@ -681,7 +858,11 @@ class TranslationRepository(
                 }
         }.getOrElse {
             TranslationLog.log("resp err ${it.javaClass.simpleName}: ${it.message}")
-            ModelResult.Err(FailReason.NETWORK)
+            if (it is CleartextBlockedException || it.cause is CleartextBlockedException) {
+                ModelResult.Err(FailReason.CLEARTEXT_BLOCKED)
+            } else {
+                ModelResult.Err(FailReason.NETWORK)
+            }
         }
     }
 
