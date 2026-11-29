@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  系统层允许明文传输，由应用内 HttpsOnlyInterceptor 统一强制 HTTPS：
+  - API、图片、下载、更新检查与播放器默认只允许 https://（含重定向跳也逐跳拦截）；
+  - 仅当用户在「翻译设置」中手动开启「允许 HTTP 地址」时，翻译接口才允许走 http://（供局域网 Ollama 等自建服务使用）。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

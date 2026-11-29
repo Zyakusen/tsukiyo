@@ -108,10 +108,25 @@ class BrowseViewModel(private val container: AppContainer) : ViewModel() {
                     popularWorks = it
                     container.homeFeedCache.put(HomeFeedCache.KEY_POPULAR, it)
                 }
-                .onFailure { popularError = it.message ?: "加载失败" }
+                .onFailure { e ->
+                    // 推荐服务（POST api/recommender/popular）不可用时，退回"按下载量排序"的普通列表。
+                    // 两者语义接近，至少首页不是一片"加载失败"；兜底结果不进缓存，下次刷新仍先试真接口。
+                    val fallback = loadFallback("dl_count")
+                    if (fallback != null) popularWorks = fallback
+                    else popularError = e.message ?: "加载失败"
+                }
             popularLoading = false
         }
     }
+
+    /**
+     * 首页两行的兜底列表：走普通的 `GET api/works`（带当前"仅字幕"设置），不是推荐接口。
+     * 失败返回 null，交给调用方显示错误文案。
+     */
+    private suspend fun loadFallback(order: String): List<Work>? = runCatching {
+        container.repository.getWorks(order = order, sort = "desc", page = 1, pageSize = 20).works
+            ?: emptyList()
+    }.getOrElse { emptyList() }.takeIf { it.isNotEmpty() }
 
     fun clearPopular() {
         popularWorks = emptyList()
@@ -135,7 +150,12 @@ class BrowseViewModel(private val container: AppContainer) : ViewModel() {
                     recommendWorks = it
                     container.homeFeedCache.put(HomeFeedCache.KEY_RECOMMEND, it)
                 }
-                .onFailure { recommendError = it.message ?: "加载失败" }
+                .onFailure { e ->
+                    // 同上：推荐接口挂了就退回"按评分排序"，比整行报错有用。
+                    val fallback = loadFallback("rate_average_2dp")
+                    if (fallback != null) recommendWorks = fallback
+                    else recommendError = e.message ?: "加载失败"
+                }
             recommendLoading = false
         }
     }

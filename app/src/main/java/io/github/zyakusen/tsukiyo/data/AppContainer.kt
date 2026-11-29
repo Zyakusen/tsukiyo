@@ -62,6 +62,33 @@ class AppContainer(context: Context) {
 
     private val cacheDir: File = File(appContext.cacheDir, "http_cache")
 
+    @Volatile
+    private var lastBackgroundAt: Long = 0L
+
+    /** 退入后台或锁屏时记录时间。 */
+    fun onAppBackgrounded() {
+        lastBackgroundAt = System.currentTimeMillis()
+    }
+
+    /**
+     * 亮屏/回到前台时清理休眠期间被系统省电或代理隧道切断的半开死连接。
+     * 离开超过 10 秒即驱逐空闲连接池；超过 60 秒同时刷新可能加载失败的封面。
+     */
+    fun onAppForegrounded() {
+        val bgAt = lastBackgroundAt
+        if (bgAt == 0L) return
+        val idleMs = System.currentTimeMillis() - bgAt
+        lastBackgroundAt = 0L
+        if (idleMs >= 10_000L) {
+            scope.launch {
+                NetworkModule.evictIdleConnections()
+                if (idleMs >= 60_000L) {
+                    ImageRefresh.bump()
+                }
+            }
+        }
+    }
+
     /** 首页「回到顶部」信号。 */
     val homeScrollToTopSignal = kotlinx.coroutines.flow.MutableStateFlow(0)
 
@@ -76,6 +103,7 @@ class AppContainer(context: Context) {
 
     init {
         TranslationLog.init(context)
+        NetworkModule.translationHttpAllowed = { settingsStore.allowHttpTranslation }
         applyNetworkConfig()
         repository = AsmrRepository({ api }, authManager, settingsStore, MetadataCache(context), WorkCache(context))
         downloadManager = DownloadManager(context, database.downloadDao())
@@ -112,7 +140,7 @@ class AppContainer(context: Context) {
     private fun applyNetworkConfig() {
         val settings = settingsStore.state.value
         api = NetworkModule.build(
-            settingsStore.baseUrl, authManager, settings, cacheDir,
+            settingsStore.baseUrl, authManager, cacheDir = cacheDir,
             extraInterceptors = listOf(
                 MirrorFailoverInterceptor(
                     mirrors = { SettingsStore.MIRRORS },
@@ -133,7 +161,9 @@ class AppContainer(context: Context) {
                 )
             )
         )
-        NetworkModule.rebuildDownloadClient(settings)
+        NetworkModule.rebuildDownloadClient()
+        // Coil 的 okHttpClient { } 内部是 lazy 只取一次，重建 mediaClient 后需同步重新安装
+        installImageLoader()
     }
 
     /** 切换 API 镜像并重建网络层。 */
@@ -142,17 +172,12 @@ class AppContainer(context: Context) {
         applyNetworkConfig()
     }
 
-    /** 重新登录后刷新认证相关的网络层（无操作，保留供调用）。 */
-    fun applyProxySettings() {
-        applyNetworkConfig()
-    }
-
     /**
-     * 给 Coil 装上走应用网络配置的 ImageLoader（代理 + 浏览器请求头）。
+     * 给 Coil 装上走应用网络配置的 ImageLoader（浏览器请求头）。
      *
      * `okHttpClient { }` 是**惰性**取值，每次请求都读当前的 [NetworkModule.mediaClient]，
-     * 而改代理设置会走 applyNetworkConfig → rebuildDownloadClient 重建它，
-     * 所以这里装一次就够，之后改代理无需重新安装。
+     * 而换镜像会走 applyNetworkConfig → rebuildDownloadClient 重建它，
+     * 所以这里装一次就够，之后换镜像无需重新安装。
      */
     fun installImageLoader() {
         runCatching {
@@ -169,6 +194,7 @@ class AppContainer(context: Context) {
         var freed = runCatching {
             cacheDir.walkBottomUp().filter { it.isFile }.sumOf { it.length() }
         }.getOrDefault(0L)
+        NetworkModule.resetSharedCache()
         runCatching { cacheDir.deleteRecursively() }
         runCatching {
             val loader = coil.Coil.imageLoader(context.applicationContext)

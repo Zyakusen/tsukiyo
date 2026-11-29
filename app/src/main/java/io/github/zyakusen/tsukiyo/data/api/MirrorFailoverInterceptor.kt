@@ -35,7 +35,10 @@ class MirrorFailoverInterceptor(
         try {
             return chain.proceed(request)
         } catch (e: IOException) {
+            if (chain.call().isCanceled()) throw e
             lastError = e
+            // 首次失败可能是休眠留下的半开死连接，先驱逐空闲连接再切镜像重试
+            NetworkModule.evictIdleConnections()
         }
 
         val base = currentBase().trimEnd('/')
@@ -45,12 +48,14 @@ class MirrorFailoverInterceptor(
             .take(MAX_ALTERNATIVES)
 
         for (alt in alternatives) {
+            if (chain.call().isCanceled()) break
             val url = rewrite(request.url, alt) ?: continue
             try {
                 val resp = chain.proceed(request.newBuilder().url(url).build())
                 if (resp.isSuccessful) onSwitched(alt)
                 return resp
             } catch (e: IOException) {
+                if (chain.call().isCanceled()) throw e
                 lastError = e
             }
         }

@@ -325,6 +325,13 @@ object PlayerManager {
     }
 
     private fun buildMediaItem(track: PlayableTrack): MediaItem {
+        val rawUri = track.urlFor(currentQuality)
+        val safeUri = if (rawUri.startsWith("http://", ignoreCase = true)) {
+            android.util.Log.w("PlayerManager", "Blocked cleartext playback URL for track ${track.id}")
+            ""
+        } else {
+            rawUri
+        }
         val metadata = MediaMetadata.Builder()
             .setTitle(track.title)
             .setArtist(track.workTitle)
@@ -332,7 +339,7 @@ object PlayerManager {
             .build()
         return MediaItem.Builder()
             .setMediaId(track.id)
-            .setUri(track.urlFor(currentQuality))
+            .setUri(safeUri)
             .setMediaMetadata(metadata)
             .build()
     }

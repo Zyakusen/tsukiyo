@@ -32,6 +32,16 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { }
 
+    override fun onStart() {
+        super.onStart()
+        (application as? AsmrApplication)?.container?.onAppForegrounded()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        (application as? AsmrApplication)?.container?.onAppBackgrounded()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

@@ -12,6 +12,18 @@ class SettingsStore(context: Context) {
 
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
+    init {
+        // 清理已移除的代理配置（含可能残留的代理口令）
+        prefs.edit()
+            .remove("proxyEnabled")
+            .remove("proxyProtocol")
+            .remove("proxyServer")
+            .remove("proxyPort")
+            .remove("proxyUsername")
+            .remove("proxyPassword")
+            .apply()
+    }
+
     companion object {
         const val DEFAULT_BASE_URL = "https://api.asmr-200.com"
         val MIRRORS = listOf(
@@ -27,6 +39,10 @@ class SettingsStore(context: Context) {
         const val SE_MODE_ANY = "any"
         const val SE_MODE_WITH = "with"
         const val SE_MODE_WITHOUT = "without"
+
+        // 翻译引擎
+        const val ENGINE_EDGE = "edge"
+        const val ENGINE_OPENAI = "openai"
 
         /**
          * 读取效果音偏好模式，并兼容旧键。
@@ -83,7 +99,7 @@ class SettingsStore(context: Context) {
         }
 
     var defaultSort: String
-        get() = prefs.getString("defaultSort", "release") ?: "release"
+        get() = prefs.getString("defaultSort", "create_date") ?: "create_date"
         set(value) {
             prefs.edit().putString("defaultSort", value).apply()
             _state.value = _state.value.copy(defaultSort = value)
@@ -157,48 +173,6 @@ class SettingsStore(context: Context) {
             _state.value = _state.value.copy(themeMode = value)
         }
 
-    var proxyEnabled: Boolean
-        get() = prefs.getBoolean("proxyEnabled", false)
-        set(value) {
-            prefs.edit().putBoolean("proxyEnabled", value).apply()
-            _state.value = _state.value.copy(proxyEnabled = value)
-        }
-
-    var proxyProtocol: String
-        get() = prefs.getString("proxyProtocol", "http") ?: "http"
-        set(value) {
-            prefs.edit().putString("proxyProtocol", value).apply()
-            _state.value = _state.value.copy(proxyProtocol = value)
-        }
-
-    var proxyServer: String
-        get() = prefs.getString("proxyServer", "") ?: ""
-        set(value) {
-            prefs.edit().putString("proxyServer", value).apply()
-            _state.value = _state.value.copy(proxyServer = value)
-        }
-
-    var proxyPort: Int
-        get() = prefs.getInt("proxyPort", 0)
-        set(value) {
-            prefs.edit().putInt("proxyPort", value).apply()
-            _state.value = _state.value.copy(proxyPort = value)
-        }
-
-    var proxyUsername: String
-        get() = prefs.getString("proxyUsername", "") ?: ""
-        set(value) {
-            prefs.edit().putString("proxyUsername", value).apply()
-            _state.value = _state.value.copy(proxyUsername = value)
-        }
-
-    var proxyPassword: String
-        get() = prefs.getString("proxyPassword", "") ?: ""
-        set(value) {
-            prefs.edit().putString("proxyPassword", value).apply()
-            _state.value = _state.value.copy(proxyPassword = value)
-        }
-
     var exportDirUri: String
         get() = prefs.getString("exportDirUri", "") ?: ""
         set(value) {
@@ -233,9 +207,12 @@ class SettingsStore(context: Context) {
             prefs.edit().putString("translateTarget", value).apply()
         }
 
-    /** 引擎：`off`（只用本地简繁规则）/ `openai`（OpenAI 兼容接口）。 */
+    /** 引擎：`edge`（默认，微软 Edge 免费在线翻译）/ `openai`（OpenAI 兼容接口）。旧版 `off` 自动迁移为 `edge`。 */
     var translateEngine: String
-        get() = prefs.getString("translateEngine", "off") ?: "off"
+        get() = when (prefs.getString("translateEngine", ENGINE_EDGE)) {
+            ENGINE_OPENAI -> ENGINE_OPENAI
+            else -> ENGINE_EDGE
+        }
         set(value) {
             prefs.edit().putString("translateEngine", value).apply()
         }
@@ -244,6 +221,14 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("translateBaseUrl", "https://api.deepseek.com/v1") ?: "https://api.deepseek.com/v1"
         set(value) {
             prefs.edit().putString("translateBaseUrl", value).apply()
+        }
+
+    /** 是否允许翻译接口使用明文 `http://`（仅建议局域网自建 Ollama 等场景开启）。 */
+    var allowHttpTranslation: Boolean
+        get() = prefs.getBoolean("allowHttpTranslation", false)
+        set(value) {
+            prefs.edit().putBoolean("allowHttpTranslation", value).apply()
+            _state.value = _state.value.copy(allowHttpTranslation = value)
         }
 
     var translateApiKey: String
@@ -266,12 +251,15 @@ class SettingsStore(context: Context) {
             prefs.edit().putString("translateGlossary", value).apply()
         }
 
-    /** 引擎是否可用（地址 + Key + 模型都要有）。 */
-    val isTranslateEngineReady: Boolean
-        get() = translateEngine == "openai" &&
-            translateBaseUrl.isNotBlank() &&
+    /** OpenAI 兼容引擎配置是否完整（地址 + Key + 模型都要有）。 */
+    val isOpenAiReady: Boolean
+        get() = translateBaseUrl.isNotBlank() &&
             translateApiKey.isNotBlank() &&
             translateModel.isNotBlank()
+
+    /** 当前选中的在线引擎是否可用（Edge 开箱即用；OpenAI 需配齐参数）。 */
+    val isTranslateEngineReady: Boolean
+        get() = translateEngine == ENGINE_EDGE || (translateEngine == ENGINE_OPENAI && isOpenAiReady)
 }
 
 data class SettingsState(
@@ -279,7 +267,7 @@ data class SettingsState(
     val audioQuality: String = SettingsStore.QUALITY_LOW,
     val showNsfw: Boolean = true,
     val subtitlesOnly: Boolean = false,
-    val defaultSort: String = "release",
+    val defaultSort: String = "create_date",
     val tagLanguage: String = "zh-cn",
     val showPopularAtHome: Boolean = true,
     val showRecommendAtHome: Boolean = true,
@@ -289,13 +277,8 @@ data class SettingsState(
     val smartPathEnabled: Boolean = true,
     val seMode: String = SettingsStore.SE_MODE_WITH,
     val themeMode: String = "system",
-    val proxyEnabled: Boolean = false,
-    val proxyProtocol: String = "http",
-    val proxyServer: String = "",
-    val proxyPort: Int = 0,
-    val proxyUsername: String = "",
-    val proxyPassword: String = "",
-    val exportDirUri: String = ""
+    val exportDirUri: String = "",
+    val allowHttpTranslation: Boolean = false
 ) {
     companion object {
         fun load(prefs: android.content.SharedPreferences): SettingsState {
@@ -306,7 +289,7 @@ data class SettingsState(
                 audioQuality = prefs.getString("audioQuality", SettingsStore.QUALITY_LOW) ?: SettingsStore.QUALITY_LOW,
                 showNsfw = prefs.getBoolean("showNsfw", true),
                 subtitlesOnly = prefs.getBoolean("subtitlesOnly", false),
-                defaultSort = prefs.getString("defaultSort", "release") ?: "release",
+                defaultSort = prefs.getString("defaultSort", "create_date") ?: "create_date",
                 tagLanguage = prefs.getString("tagLanguage", "zh-cn") ?: "zh-cn",
                 showPopularAtHome = prefs.getBoolean("showPopularAtHome", true),
                 showRecommendAtHome = prefs.getBoolean("showRecommendAtHome", true),
@@ -316,13 +299,8 @@ data class SettingsState(
                 smartPathEnabled = prefs.getBoolean("smartPathEnabled", true),
                 seMode = SettingsStore.readSeMode(prefs),
                 themeMode = prefs.getString("themeMode", "system") ?: "system",
-                proxyEnabled = prefs.getBoolean("proxyEnabled", false),
-                proxyProtocol = prefs.getString("proxyProtocol", "http") ?: "http",
-                proxyServer = prefs.getString("proxyServer", "") ?: "",
-                proxyPort = prefs.getInt("proxyPort", 0),
-                proxyUsername = prefs.getString("proxyUsername", "") ?: "",
-                proxyPassword = prefs.getString("proxyPassword", "") ?: "",
-                exportDirUri = prefs.getString("exportDirUri", "") ?: ""
+                exportDirUri = prefs.getString("exportDirUri", "") ?: "",
+                allowHttpTranslation = prefs.getBoolean("allowHttpTranslation", false)
             )
         }
     }

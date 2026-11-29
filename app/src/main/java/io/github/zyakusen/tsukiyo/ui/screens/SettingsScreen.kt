@@ -79,7 +79,6 @@ fun SettingsScreen(navController: NavHostController) {
     val auth by container.authManager.state.collectAsState()
 
     var showChangePassword by remember { mutableStateOf(false) }
-    var showProxy by remember { mutableStateOf(false) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
 
@@ -184,22 +183,6 @@ fun SettingsScreen(navController: NavHostController) {
                     container.settingsStore.themeMode = k
                 }
             }
-        }
-
-        SectionTitle("网络")
-        SettingRow("使用代理") {
-            Switch(
-                checked = settings.proxyEnabled,
-                onCheckedChange = { container.settingsStore.proxyEnabled = it; container.applyProxySettings() }
-            )
-        }
-        if (settings.proxyEnabled) {
-            SettingsLinkCard(
-                title = "配置代理",
-                subtitle = if (settings.proxyServer.isBlank()) "未填写服务器"
-                else "${settings.proxyProtocol.uppercase()} ${settings.proxyServer}:${settings.proxyPort}",
-                onClick = { showProxy = true }
-            )
         }
 
         SectionTitle("播放")
@@ -453,13 +436,6 @@ fun SettingsScreen(navController: NavHostController) {
         )
     }
 
-    if (showProxy) {
-        ProxyDialog(
-            container = container,
-            onDismiss = { showProxy = false }
-        )
-    }
-
     // 更新弹窗与启动时自动检查共用同一个组件（设置页里手动检查不给「不再提示」）
     updateInfo?.let { info ->
         UpdateDialog(info = info, onDismiss = { updateInfo = null })
@@ -490,49 +466,6 @@ private fun ChangePasswordDialog(onDismiss: () -> Unit, onSubmit: (String, Strin
                 if (new != confirm) { Toast.makeText(context, "两次密码不一致", Toast.LENGTH_SHORT).show(); return@TextButton }
                 onSubmit(old, new)
             }) { Text("确定") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
-}
-
-@Composable
-private fun ProxyDialog(container: io.github.zyakusen.tsukiyo.data.AppContainer, onDismiss: () -> Unit) {
-    val settings by container.settingsStore.state.collectAsState()
-    var protocol by remember { mutableStateOf(settings.proxyProtocol) }
-    var server by remember { mutableStateOf(settings.proxyServer) }
-    var port by remember { mutableStateOf(settings.proxyPort.toString()) }
-    var username by remember { mutableStateOf(settings.proxyUsername) }
-    var password by remember { mutableStateOf(settings.proxyPassword) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("代理设置") },
-        text = {
-            Column {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SelectableChip("HTTP", protocol == "http") { protocol = "http" }
-                    SelectableChip("SOCKS", protocol == "socks") { protocol = "socks" }
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(server, { server = it }, label = { Text("服务器") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(port, { port = it }, label = { Text("端口") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(username, { username = it }, label = { Text("用户名（可选）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(password, { password = it }, label = { Text("密码（可选）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                container.settingsStore.proxyProtocol = protocol
-                container.settingsStore.proxyServer = server.trim()
-                container.settingsStore.proxyPort = port.trim().toIntOrNull() ?: 0
-                container.settingsStore.proxyUsername = username.trim()
-                container.settingsStore.proxyPassword = password
-                container.applyProxySettings()
-                onDismiss()
-            }) { Text("保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )
@@ -628,14 +561,6 @@ private fun SettingsChipRow(content: androidx.compose.foundation.lazy.LazyListSc
             content = content
         )
     }
-}
-
-/** 从 SAF 目录 URI 解析出可读的路径显示（如 primary:Download/ASMR → Download/ASMR）。 */
-private fun exportDirDisplayName(uri: String): String {
-    val docId = uri.substringAfterLast('/')
-    val decoded = Uri.decode(docId)
-    val name = decoded.substringAfterLast(':')
-    return if (name.isBlank()) "已设置" else name
 }
 
 /**
