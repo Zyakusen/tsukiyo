@@ -11,8 +11,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -38,10 +42,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,19 +56,20 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
-import io.github.zyakusen.tsukiyo.data.model.Work
 import io.github.zyakusen.tsukiyo.ui.LocalContainer
 import io.github.zyakusen.tsukiyo.ui.SearchViewModel
+import io.github.zyakusen.tsukiyo.ui.components.CenteredLoading
 import io.github.zyakusen.tsukiyo.ui.components.EmptyState
+import io.github.zyakusen.tsukiyo.ui.components.ErrorState
 import io.github.zyakusen.tsukiyo.ui.components.FilterPickerDialog
-import io.github.zyakusen.tsukiyo.ui.components.PagedGrid
+import io.github.zyakusen.tsukiyo.ui.components.PageJumpDialog
+import io.github.zyakusen.tsukiyo.ui.components.PaginationBar
 import io.github.zyakusen.tsukiyo.ui.components.TopBar
 import io.github.zyakusen.tsukiyo.ui.components.WorkCard
 import io.github.zyakusen.tsukiyo.ui.navigation.Routes
 import io.github.zyakusen.tsukiyo.util.FilterType
-import io.github.zyakusen.tsukiyo.util.PagingState
+import io.github.zyakusen.tsukiyo.util.ImageRefresh
 import io.github.zyakusen.tsukiyo.util.SearchFilter
-import io.github.zyakusen.tsukiyo.util.SearchPreset
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,8 +84,9 @@ fun SearchScreen(navController: NavHostController) {
     }
 
     var showPicker by remember { mutableStateOf<FilterType?>(null) }
+    var showPageDialog by remember { mutableStateOf(false) }
     // 筛选区收起状态（rememberSaveable：进出详情页后保持）
-    var filtersCollapsed by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var filtersCollapsed by rememberSaveable { mutableStateOf(false) }
     // 长按筛选 chip → 询问是否收藏（只对标签/社团/声优有效）
     var favoriteTarget by remember { mutableStateOf<SearchFilter?>(null) }
     val favorites by container.tagFavorites.state.collectAsState()
@@ -90,11 +96,22 @@ fun SearchScreen(navController: NavHostController) {
         vm.applyPendingPreset()
     }
 
+    LaunchedEffect(settings.subtitlesOnly) {
+        if (vm.appliedSubtitlesOnly != settings.subtitlesOnly) {
+            val shouldReload = vm.appliedSubtitlesOnly != null && vm.query.isNotBlank()
+            vm.appliedSubtitlesOnly = settings.subtitlesOnly
+            if (shouldReload) vm.refresh()
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         TopBar(
             title = "搜索",
             actions = {
-                IconButton(onClick = { vm.refresh() }) {
+                IconButton(onClick = {
+                    vm.refreshCurrentPage()
+                    ImageRefresh.bump()
+                }) {
                     Icon(Icons.Filled.Refresh, "刷新")
                 }
                 // 标签收藏入口（放在刷新按钮右边）
@@ -106,70 +123,72 @@ fun SearchScreen(navController: NavHostController) {
 
         // 收起/展开上方的搜索与筛选区（收起后只留排序栏，方便滑动浏览结果）
         if (!filtersCollapsed) {
-        OutlinedTextField(
-            value = vm.keyword,
-            onValueChange = { vm.updateKeyword(it) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp),
-            placeholder = { Text("搜索作品、标签、社团、声优…") },
-            leadingIcon = { Icon(Icons.Filled.Search, null) },
-            trailingIcon = {
-                if (vm.keyword.isNotEmpty()) {
-                    IconButton(onClick = { vm.clearSearch() }) { Icon(Icons.Filled.Close, "清除") }
-                }
-            },
-            // 回车即搜索：键盘右下角变成「搜索」键，按下就提交并收起键盘
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = {
-                vm.commitSearch()
-                keyboard?.hide()
-            }),
-            singleLine = true,
-            shape = MaterialTheme.shapes.large
-        )
+            OutlinedTextField(
+                value = vm.keyword,
+                onValueChange = { vm.updateKeyword(it) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                placeholder = { Text("搜索作品、标签、社团、声优…") },
+                leadingIcon = { Icon(Icons.Filled.Search, null) },
+                trailingIcon = {
+                    if (vm.keyword.isNotEmpty()) {
+                        IconButton(onClick = { vm.clearSearch() }) { Icon(Icons.Filled.Close, "清除") }
+                    }
+                },
+                // 回车即搜索：键盘右下角变成「搜索」键，按下就提交并收起键盘
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = {
+                    vm.commitSearch()
+                    keyboard?.hide()
+                }),
+                singleLine = true,
+                shape = MaterialTheme.shapes.large
+            )
 
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TextButton(onClick = { vm.commitSearch() }) { Text("搜索") }
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(end = 12.dp),
-                modifier = Modifier.weight(1f)
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                item { FilterAddChip("标签") { showPicker = FilterType.TAG } }
-                item { FilterAddChip("社团") { showPicker = FilterType.CIRCLE } }
-                item { FilterAddChip("声优") { showPicker = FilterType.VA } }
-                item { FilterAddChip("时长") { showPicker = FilterType.DURATION } }
-                item { FilterAddChip("评分") { showPicker = FilterType.RATE } }
-                item { FilterAddChip("价格") { showPicker = FilterType.PRICE } }
-                item { FilterAddChip("销量") { showPicker = FilterType.SELL } }
-                item { FilterAddChip("年龄") { showPicker = FilterType.AGE } }
-                item { FilterAddChip("语言") { showPicker = FilterType.LANG } }
-            }
-        }
-
-        if (vm.filters.isNotEmpty()) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                items(vm.filters.toList(), key = { it.raw }) { f ->
-                    FilterChip(
-                        filter = f,
-                        onToggle = { vm.toggleFilter(f) },
-                        onRemove = { vm.removeFilter(f) },
-                        onLongClick = if (container.tagFavorites.canFavorite(f.type)) {
-                            { favoriteTarget = f }
-                        } else null
-                    )
+                TextButton(onClick = {
+                    vm.commitSearch()
+                    keyboard?.hide()
+                }) { Text("搜索") }
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(end = 12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    item { FilterAddChip("标签") { showPicker = FilterType.TAG } }
+                    item { FilterAddChip("社团") { showPicker = FilterType.CIRCLE } }
+                    item { FilterAddChip("声优") { showPicker = FilterType.VA } }
+                    item { FilterAddChip("时长") { showPicker = FilterType.DURATION } }
+                    item { FilterAddChip("评分") { showPicker = FilterType.RATE } }
+                    item { FilterAddChip("价格") { showPicker = FilterType.PRICE } }
+                    item { FilterAddChip("销量") { showPicker = FilterType.SELL } }
+                    item { FilterAddChip("年龄") { showPicker = FilterType.AGE } }
+                    item { FilterAddChip("语言") { showPicker = FilterType.LANG } }
                 }
             }
-        }
 
+            if (vm.filters.isNotEmpty()) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(vm.filters.toList(), key = { it.raw }) { f ->
+                        FilterChip(
+                            filter = f,
+                            onToggle = { vm.toggleFilter(f) },
+                            onRemove = { vm.removeFilter(f) },
+                            onLongClick = if (container.tagFavorites.canFavorite(f.type)) {
+                                { favoriteTarget = f }
+                            } else null
+                        )
+                    }
+                }
+            }
         }
 
         Row(
@@ -184,14 +203,16 @@ fun SearchScreen(navController: NavHostController) {
                 items(sortOptions) { option ->
                     SelectableChip(
                         label = option.label,
-                        selected = vm.sortKey == option.key,
+                        selected = vm.sortKey == option.key && option.key != "betterRandom",
                         onClick = { vm.setSort(option.key) }
                     )
                 }
             }
             IconButton(onClick = { vm.toggleSortAsc() }) {
-                Icon(Icons.Filled.SwapVert, "排序方向",
-                    tint = if (vm.sortAsc) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(
+                    Icons.Filled.SwapVert, "排序方向",
+                    tint = if (vm.sortAsc) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             // 收起 / 展开：收起搜索框、筛选按钮与已选筛选，只留这一栏
             IconButton(onClick = { filtersCollapsed = !filtersCollapsed }) {
@@ -202,17 +223,77 @@ fun SearchScreen(navController: NavHostController) {
             }
         }
 
-        if (vm.query.isBlank()) {
-            EmptyState("输入关键词或添加筛选条件开始搜索")
-        } else {
-            PagedGrid(
-                state = vm.paging,
-                key = { it.id ?: 0L },
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp)
-            ) { work ->
-                WorkCard(work, blurNsfw = !settings.showNsfw) { work.id?.let { navController.navigate(Routes.work(it)) } }
+        // 从作品详情页返回时保留列表滚动位置；仅在翻页或重新搜索时滚回顶部
+        val gridState = rememberSaveable(saver = LazyGridState.Saver) { LazyGridState() }
+        var lastScrollVersion by rememberSaveable { mutableIntStateOf(vm.scrollResetVersion) }
+        LaunchedEffect(vm.scrollResetVersion) {
+            if (vm.scrollResetVersion != lastScrollVersion) {
+                lastScrollVersion = vm.scrollResetVersion
+                gridState.scrollToItem(0)
             }
         }
+
+        when {
+            vm.query.isBlank() -> {
+                EmptyState("输入关键词或添加筛选条件开始搜索")
+            }
+
+            vm.loading && vm.items.isEmpty() -> {
+                CenteredLoading(Modifier.weight(1f))
+            }
+
+            !vm.loading && vm.error == null && vm.items.isEmpty() -> {
+                EmptyState("没有找到匹配的作品")
+            }
+
+            else -> {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    state = gridState,
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) {
+                    itemsIndexed(vm.items, key = { _, w -> w.id ?: 0L }) { _, work ->
+                        WorkCard(work, blurNsfw = !settings.showNsfw) {
+                            work.id?.let { navController.navigate(Routes.work(it)) }
+                        }
+                    }
+
+                    vm.error?.let { err ->
+                        item(key = "search-error", span = { GridItemSpan(2) }) {
+                            ErrorState("第 ${vm.failedPage ?: vm.currentPage} 页加载失败：$err") { vm.retry() }
+                        }
+                    }
+
+                    if (vm.items.isNotEmpty() && vm.totalPages > 1) {
+                        item(key = "search-pager", span = { GridItemSpan(2) }) {
+                            PaginationBar(
+                                currentPage = vm.currentPage,
+                                totalPages = vm.totalPages,
+                                loading = vm.loading,
+                                onPrev = { vm.prevPage() },
+                                onNext = { vm.nextPage() },
+                                onSelectPage = { showPageDialog = true }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPageDialog) {
+        PageJumpDialog(
+            current = vm.currentPage,
+            total = vm.totalPages,
+            onDismiss = { showPageDialog = false },
+            onJump = { page ->
+                showPageDialog = false
+                vm.goToPage(page)
+            }
+        )
     }
 
     showPicker?.let { type ->

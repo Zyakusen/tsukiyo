@@ -58,7 +58,6 @@ import io.github.zyakusen.tsukiyo.util.compareVersions
 import io.github.zyakusen.tsukiyo.util.currentVersionName
 import io.github.zyakusen.tsukiyo.util.fetchLatestRelease
 import io.github.zyakusen.tsukiyo.ui.screens.BrowseScreen
-import io.github.zyakusen.tsukiyo.ui.screens.CircleWorksScreen
 import io.github.zyakusen.tsukiyo.ui.screens.DownloadsScreen
 import io.github.zyakusen.tsukiyo.ui.screens.FavoritesScreen
 import io.github.zyakusen.tsukiyo.ui.screens.HistoryScreen
@@ -69,30 +68,18 @@ import io.github.zyakusen.tsukiyo.ui.screens.PlaylistsScreen
 import io.github.zyakusen.tsukiyo.ui.screens.SearchScreen
 import io.github.zyakusen.tsukiyo.ui.screens.SettingsScreen
 import io.github.zyakusen.tsukiyo.ui.screens.TagFavoritesScreen
-import io.github.zyakusen.tsukiyo.ui.screens.TagWorksScreen
 import io.github.zyakusen.tsukiyo.ui.screens.TranslationSettingsScreen
-import io.github.zyakusen.tsukiyo.ui.screens.VaWorksScreen
 import io.github.zyakusen.tsukiyo.ui.screens.WorkDetailScreen
 
 object Routes {
     const val BROWSE = "browse"
     const val SEARCH = "search"
-    const val CATEGORIES = "categories"
     const val FAVORITES = "favorites"
     const val DOWNLOADS = "downloads"
     const val HISTORY = "history"
 
     const val WORK = "work/{workId}"
     fun work(id: Long) = "work/$id"
-
-    const val TAG = "tag/{tagId}"
-    fun tag(id: Long) = "tag/$id"
-
-    const val CIRCLE = "circle/{circleId}"
-    fun circle(id: Long) = "circle/$id"
-
-    const val VA = "va/{vaId}"
-    fun va(id: String) = "va/$id"
 
     const val PLAYLIST = "playlist/{playlistId}"
     fun playlist(id: String) = "playlist/$id"
@@ -280,24 +267,6 @@ fun AppNavHost(navController: NavHostController = rememberNavController()) {    
                 OpaqueScreen {
                     WorkDetailScreen(workId = entry.arguments?.getLong("workId") ?: 0L, navController = navController)
                 }
-            }
-            composable(
-                Routes.TAG,
-                arguments = listOf(navArgument("tagId") { type = NavType.LongType })
-            ) { entry ->
-                OpaqueScreen { TagWorksScreen(tagId = entry.arguments?.getLong("tagId") ?: 0L, navController = navController) }
-            }
-            composable(
-                Routes.CIRCLE,
-                arguments = listOf(navArgument("circleId") { type = NavType.LongType })
-            ) { entry ->
-                OpaqueScreen { CircleWorksScreen(circleId = entry.arguments?.getLong("circleId") ?: 0L, navController = navController) }
-            }
-            composable(
-                Routes.VA,
-                arguments = listOf(navArgument("vaId") { type = NavType.StringType })
-            ) { entry ->
-                OpaqueScreen { VaWorksScreen(vaId = entry.arguments?.getString("vaId") ?: "", navController = navController) }
             }
             composable(
                 Routes.PLAYLIST,

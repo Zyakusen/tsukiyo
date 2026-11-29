@@ -106,8 +106,6 @@ class AsmrRepository(
             .getOrElse { metadataCache.staleTags() ?: emptyList() }
     }
 
-    suspend fun getTag(id: Long): Tag = api.getTag(id)
-
     suspend fun getCircles(force: Boolean = false): List<Circle> {
         if (!force) metadataCache.freshCircles()?.let { return it }
         return runCatching { api.getCircles() }
@@ -115,16 +113,12 @@ class AsmrRepository(
             .getOrElse { metadataCache.staleCircles() ?: emptyList() }
     }
 
-    suspend fun getCircle(id: Long): Circle = api.getCircle(id)
-
     suspend fun getVas(force: Boolean = false): List<Va> {
         if (!force) metadataCache.freshVas()?.let { return it }
         return runCatching { api.getVas() }
             .onSuccess { metadataCache.putVas(it) }
             .getOrElse { metadataCache.staleVas() ?: emptyList() }
     }
-
-    suspend fun getVa(id: String): Va = api.getVa(id)
 
     // ---------- 评分 / 进度 ----------
 
@@ -249,19 +243,6 @@ class AsmrRepository(
     }
 
     // ---------- 工具 ----------
-
-    /** 解析音轨的实际播放地址，根据画质设置优先使用低码率 CDN 以提升流畅度。 */
-    fun resolveStreamUrl(track: Track): String? {
-        val low = track.streamLowQualityUrl
-        val high = track.mediaStreamUrl
-        return when (settingsStore.audioQuality) {
-            SettingsStore.QUALITY_LOW -> low?.takeIf { it.isNotBlank() } ?: high
-            else -> high ?: low?.takeIf { it.isNotBlank() }
-        }
-    }
-
-    fun resolveDownloadUrl(track: Track): String? =
-        track.mediaDownloadUrl ?: track.mediaStreamUrl
 
     /** 将音轨树展平为有序的音频列表（忽略文件夹与文本/图片等其他类型）。 */
     fun flattenAudioTracks(tracks: List<Track>): List<Track> {

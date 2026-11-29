@@ -58,6 +58,8 @@ import io.github.zyakusen.tsukiyo.ui.BrowseViewModel
 import io.github.zyakusen.tsukiyo.ui.LocalContainer
 import io.github.zyakusen.tsukiyo.ui.components.ErrorState
 import io.github.zyakusen.tsukiyo.ui.components.LoadingIndicator
+import io.github.zyakusen.tsukiyo.ui.components.PageJumpDialog
+import io.github.zyakusen.tsukiyo.ui.components.PaginationBar
 import io.github.zyakusen.tsukiyo.ui.components.TopBar
 import io.github.zyakusen.tsukiyo.ui.components.WorkCard
 import io.github.zyakusen.tsukiyo.ui.navigation.Routes
@@ -228,21 +230,14 @@ fun BrowseScreen(navController: NavHostController) {
 
             if (vm.items.isNotEmpty() && vm.totalPages > 1) {
                 item(key = "home-pager", span = { GridItemSpan(2) }) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(onClick = { vm.prevPage() }, enabled = vm.currentPage > 1 && !vm.loading) {
-                            Text("上一页")
-                        }
-                        TextButton(onClick = { showPageDialog = true }) {
-                            Text("${vm.currentPage} / ${vm.totalPages}", color = MaterialTheme.colorScheme.primary)
-                        }
-                        TextButton(onClick = { vm.nextPage() }, enabled = vm.currentPage < vm.totalPages && !vm.loading) {
-                            Text("下一页")
-                        }
-                    }
+                    PaginationBar(
+                        currentPage = vm.currentPage,
+                        totalPages = vm.totalPages,
+                        loading = vm.loading,
+                        onPrev = { vm.prevPage() },
+                        onNext = { vm.nextPage() },
+                        onSelectPage = { showPageDialog = true }
+                    )
                 }
             }
         }
@@ -259,28 +254,6 @@ fun BrowseScreen(navController: NavHostController) {
             }
         )
     }
-}
-
-@Composable
-private fun PageJumpDialog(current: Int, total: Int, onDismiss: () -> Unit, onJump: (Int) -> Unit) {
-    var input by remember { mutableStateOf(current.toString()) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("跳转到第几页") },
-        text = {
-            OutlinedTextField(
-                value = input,
-                onValueChange = { v -> input = v.filter { it.isDigit() } },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                singleLine = true,
-                placeholder = { Text("1 - $total") }
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = { input.toIntOrNull()?.let { onJump(it.coerceIn(1, total)) } }) { Text("跳转") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
 }
 
 /**

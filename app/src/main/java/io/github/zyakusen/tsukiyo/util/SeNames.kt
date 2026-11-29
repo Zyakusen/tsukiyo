@@ -47,20 +47,32 @@ object SeNames {
     /** 通用 SE 词（词边界，避免 Presents / Sensei / SEX），以及全角 ＳＥ。 */
     private val TOKEN = Regex("(?<![a-z0-9])se(?![a-z0-9])|ｓｅ")
 
-    /** 非正片：特典/附赠/促销/试听/闹钟/留言/感言/番外等（硬剔除，不看设置）。 */
+    /** 非正片：特典/附赠/促销/试听/闹钟/留言/感言/杂谈/注意事项/番外等（硬剔除，不看设置）。 */
     private val NON_MAIN = Regex(
         "特典|おまけ|オマケ|お負け|omake|bonus|extra|限定|exclusive|無料|无料|附赠|附贈|贈品|赠品|福利|礼包|" +
             "サンプル|sample|体験版|体验版|體驗版|试用版|試用版|试玩|試玩|お試し|試聴|试听|preview|" +
             "デモ|demo|予告|预告|告知|お知らせ|宣伝|紹介|プロモ|促销|宣传|预览|彩蛋|" +
             "スペシャル|special|" +
             "目覚まし|アラーム|alarm|時報|时报|起床|メッセージ|運営|(?<![a-z])message(?![a-z])|" +
-            "フリートーク|キャストコメント|コメント|感言|感想|あとがき|クレジット|謝辞|お礼|挨拶|" +
+            "フリートーク|free\\s*[-_]?talk|自由谈话?|自由談話?|杂谈|雜談|프리\\s*토크|" +
+            "キャストコメント|コメント|感言|感想|あとがき|クレジット|謝辞|お礼|挨拶|" +
+            "注意事項|注意事项|注意書き|ご注意|" +
             "インタビュー|メイキング|花絮|访谈|番外|特別編|スタッフ|" +
             "(?<![a-z])(?:promo|pr|cm|pv|sp|ex)(?![a-z0-9])"
     )
 
     /** 正片标记（本編 / 本篇 / 正編 / main）。 */
     private val MAIN_NAME = Regex("本編|本编|本篇|正編|正篇|(?<![a-z0-9])main(?![a-z0-9])")
+
+    /** 作者推荐标记（推荐 / オススメ / 推奨 / recommend）。 */
+    private val RECOMMEND_NAME = Regex("推荐|推薦|推奨|オススメ|おすすめ|recommend")
+
+    private val LANG_HANS = Regex("簡体|简体|简中|(?<![a-z0-9])chs(?![a-z0-9])|zh[-_]?hans|zh[-_]?cn")
+    private val LANG_HANT = Regex("繁体|繁體|繁中|(?<![a-z0-9])cht(?![a-z0-9])|zh[-_]?hant|zh[-_]?tw")
+    private val LANG_ZH = Regex("中文|中国語|汉化|漢化")
+    private val LANG_JA = Regex("日本語|日语|日文|(?<![a-z0-9])jpn(?![a-z0-9])")
+    private val LANG_EN = Regex("英語|英语|英文|english|(?<![a-z0-9])eng(?![a-z0-9])")
+    private val LANG_OTHER = Regex("韓国語|韩语|韓語|korean|(?<![a-z0-9])kor(?![a-z0-9])|スペイン語|西班牙语|spanish")
 
     fun normalize(raw: String?): String = MediaTypes.normalize(raw)
 
@@ -127,6 +139,33 @@ object SeNames {
     fun isNonMainName(raw: String?): Boolean = NON_MAIN.containsMatchIn(normalize(raw))
 
     fun isMainName(raw: String?): Boolean = MAIN_NAME.containsMatchIn(normalize(raw))
+
+    fun isRecommendedName(raw: String?): Boolean = RECOMMEND_NAME.containsMatchIn(normalize(raw))
+
+    private fun segmentLanguageRank(raw: String?, preferTraditional: Boolean): Int? {
+        val n = normalize(raw)
+        if (n.isEmpty()) return null
+        return when {
+            LANG_HANS.containsMatchIn(n) -> if (preferTraditional) 1 else 0
+            LANG_HANT.containsMatchIn(n) -> if (preferTraditional) 0 else 1
+            LANG_ZH.containsMatchIn(n) -> 2
+            LANG_JA.containsMatchIn(n) -> 3
+            LANG_EN.containsMatchIn(n) -> 4
+            LANG_OTHER.containsMatchIn(n) -> 5
+            else -> null
+        }
+    }
+
+    /**
+     * 路径的语言优先级档位（越小越优先）：
+     * 0=首选中文(简/繁), 1=次选中文, 2=通用中文, 3=日语或未标注语言(普通目录), 4=英语, 5=韩语/西语等外语。
+     */
+    fun languageRank(path: List<Track>, preferTraditional: Boolean = false): Int {
+        for (seg in path.asReversed()) {
+            segmentLanguageRank(seg.title, preferTraditional)?.let { return it }
+        }
+        return 3
+    }
 
     /**
      * 整条路径（根 → 叶）的 SE 语义。

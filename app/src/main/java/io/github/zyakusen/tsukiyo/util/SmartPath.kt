@@ -20,7 +20,8 @@ enum class SeMode(val key: String) {
 
 data class SmartPathPrefs(
     val seMode: SeMode = SeMode.WITH,
-    val audioTypeOrder: List<String> = emptyList()
+    val audioTypeOrder: List<String> = emptyList(),
+    val preferTraditional: Boolean = false
 )
 
 /** 智能路径结果：path 为空表表示"停在根目录"，reason 便于排查（如 drop-noSE|drop-nonmain|fmt=wav）。 */
@@ -38,6 +39,9 @@ data class DirCandidate(
     val order: Int,
     val isMain: Boolean,
     val isNonMain: Boolean,
+    val mainCount: Int = 0,
+    val deepestMainDepth: Int = 0,
+    val isRecommended: Boolean = false,
     /**
      * 只统计**正片文件**的扩展名（文件名未命中非正片词表的那批）。
      *
@@ -98,6 +102,9 @@ fun collectAudioDirs(nodes: List<Track>): List<DirCandidate> {
             fileClasses.any { it == FileSe.NEG } -> SeClass.MIXED
             else -> SeClass.WITH_DEFAULT
         }
+        val mainDepths = path.mapIndexedNotNull { idx, seg ->
+            if (SeNames.isMainName(seg.title)) idx + 1 else null
+        }
         out += DirCandidate(
             path = path,
             se = se,
@@ -107,10 +114,13 @@ fun collectAudioDirs(nodes: List<Track>): List<DirCandidate> {
             audioCount = direct.size,
             depth = path.size,
             order = out.size,
-            isMain = path.any { SeNames.isMainName(it.title) },
+            isMain = mainDepths.isNotEmpty(),
             // 目录名逐段裁决；或"目录内所有音频文件名都是非正片" → 整体视为非正片
             isNonMain = path.any { SeNames.isSegmentNonMain(it.title) } ||
                 (direct.isNotEmpty() && direct.all { SeNames.isNonMainName(it.title) }),
+            mainCount = mainDepths.size,
+            deepestMainDepth = mainDepths.lastOrNull() ?: 0,
+            isRecommended = path.any { SeNames.isRecommendedName(it.title) },
             // F1：格式判定只看正片文件（见 mainFormats 的注释）
             mainFormats = direct.filterNot { SeNames.isNonMainName(it.title) }
                 .mapNotNull { MediaTypes.extOf(it.title).ifEmpty { null } }
@@ -249,21 +259,42 @@ fun findSmartPath(nodes: List<Track>, prefs: SmartPathPrefs): SmartPathResult {
     val known = ranked.filter { it.second != null }
     val use = if (known.isNotEmpty()) known else ranked
     val best = use.mapNotNull { it.second }.minOrNull()
-    val finalists = if (best == null) use else use.filter { it.second == best }
+    var finalists = if (best == null) use else use.filter { it.second == best }
     if (best != null && best < order.size) why += "fmt=" + order[best]
 
-    // 阶段 5：确定性 tie-break（键序经 405+ 真实作品实测调参）
+    // 阶段 4.5：严格祖孙「外层壳容器」让位
+    // 例：外层 `1_本編` 下仅放了一条引导/序章音频，真正的正片在子目录 `1_本編/SEあり` 或 `1_本編/1_本編（オススメ！）/SEあり`；
+    // 当同格式子孙目录做了显式 SE 路径分流、或再次显式标注了正片名时，外层壳不靠浅 depth 截胡。
+    val finalistDirs = finalists.map { it.first }
+    val nonShell = finalists.filterNot { (anc, _) ->
+        finalistDirs.any { desc ->
+            anc.depth < desc.depth &&
+                desc.path.take(anc.depth) == anc.path &&
+                ((anc.seByPath == SeClass.WITH_DEFAULT && desc.seByPath != SeClass.WITH_DEFAULT) ||
+                    desc.deepestMainDepth > anc.depth)
+        }
+    }
+    if (nonShell.isNotEmpty() && nonShell.size < finalists.size) {
+        finalists = nonShell
+        why += "drop-shell"
+    }
+
+    // 阶段 5：确定性 tie-break
     fun countBest(c: DirCandidate): Int =
         if (best == null) c.audioCount else c.formats.count { order.indexOf(it) == best }
 
     val winner = finalists.minWithOrNull(
-        compareBy<Pair<DirCandidate, Int?>> { if (it.first.isMain) 0 else 1 }  // ① 正片标记
-            .thenBy { it.first.depth }                                        // ② 层级浅者优先
-            .thenBy { -countBest(it.first) }                                  // ③ 同层内最优格式文件多者
-            .thenBy { qualityTier(it.first, order) }                          // ④ 音质提示
-            .thenBy { seTieBreak(it.first, prefs.seMode) }                    // ⑤ 允许集合内的 SE 取向
-            .thenBy { pathTitleKey(it.first) }                                // ⑥ 路径标题字典序（与顺序无关）
-            .thenBy { it.first.order }                                        // ⑦ DFS 先序（兜底）
+        compareBy<Pair<DirCandidate, Int?>> { if (it.first.isMain) 0 else 1 }                          // ① 正片标记
+            .thenBy { if (SeNames.languageRank(it.first.path, prefs.preferTraditional) >= 4) 1 else 0 } // ② 非中日外语目录降权
+            .thenBy { it.first.depth }                                                                 // ③ 层级浅者优先
+            .thenBy { -it.first.mainCount }                                                            // ④ 同层内正片标记段数多者优先
+            .thenBy { if (it.first.isRecommended) 0 else 1 }                                           // ⑤ 同层内作者推荐标记优先
+            .thenBy { SeNames.languageRank(it.first.path, prefs.preferTraditional) }                   // ⑥ 同层内语言偏好（简/繁 → 日/无标记 → 英 → 韩）
+            .thenBy { -countBest(it.first) }                                                           // ⑦ 同层内最优格式文件多者
+            .thenBy { qualityTier(it.first, order) }                                                   // ⑧ 音质提示
+            .thenBy { seTieBreak(it.first, prefs.seMode) }                                             // ⑨ 允许集合内的 SE 取向
+            .thenBy { pathTitleKey(it.first) }                                                         // ⑩ 路径标题字典序（与顺序无关）
+            .thenBy { it.first.order }                                                                 // ⑪ DFS 先序（兜底）
     )!!.first
 
     return SmartPathResult(winner.path, why.joinToString("|"))

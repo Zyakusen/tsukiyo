@@ -27,9 +27,6 @@ interface AsmrApi {
     @POST("api/auth/me")
     suspend fun login(@Body body: LoginRequest): AuthResponse
 
-    @GET("api/auth/reg")
-    suspend fun checkRegEnable(): Any
-
     @POST("api/auth/reg")
     suspend fun register(@Body body: LoginRequest): AuthResponse
 
@@ -68,20 +65,11 @@ interface AsmrApi {
     @GET("api/tags")
     suspend fun getTags(): List<Tag>
 
-    @GET("api/tags/{id}")
-    suspend fun getTag(@Path("id") id: Long): Tag
-
     @GET("api/circles")
     suspend fun getCircles(): List<Circle>
 
-    @GET("api/circles/{id}")
-    suspend fun getCircle(@Path("id") id: Long): Circle
-
     @GET("api/vas")
     suspend fun getVas(): List<Va>
-
-    @GET("api/vas/{id}")
-    suspend fun getVa(@Path("id") id: String): Va
 
     // 评分 / 进度
     @PUT("api/review")

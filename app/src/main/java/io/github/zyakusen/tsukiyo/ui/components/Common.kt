@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -29,12 +30,15 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.StarHalf
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -54,6 +58,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -455,4 +460,64 @@ fun MiniPlayerBar(onExpand: () -> Unit) {
             }
         }
     }
+}
+
+/** 显式分页底部控制栏（首页与搜索页共用） */
+@Composable
+fun PaginationBar(
+    currentPage: Int,
+    totalPages: Int,
+    loading: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onSelectPage: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth().padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TextButton(onClick = onPrev, enabled = currentPage > 1 && !loading) {
+            Text("上一页")
+        }
+        TextButton(onClick = onSelectPage) {
+            Text("$currentPage / $totalPages", color = MaterialTheme.colorScheme.primary)
+        }
+        TextButton(onClick = onNext, enabled = currentPage < totalPages && !loading) {
+            Text("下一页")
+        }
+    }
+}
+
+/** 页码跳转对话框（首页与搜索页共用） */
+@Composable
+fun PageJumpDialog(
+    current: Int,
+    total: Int,
+    onDismiss: () -> Unit,
+    onJump: (Int) -> Unit
+) {
+    var input by remember { mutableStateOf(current.toString()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("跳转到第几页") },
+        text = {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { v -> input = v.filter { it.isDigit() } },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                placeholder = { Text("1 - $total") }
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { input.toIntOrNull()?.let { onJump(it.coerceIn(1, total)) } }) {
+                Text("跳转")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
 }

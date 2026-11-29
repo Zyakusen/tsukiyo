@@ -4,23 +4,27 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -29,12 +33,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
@@ -45,6 +51,31 @@ import io.github.zyakusen.tsukiyo.ui.components.EmptyState
 import io.github.zyakusen.tsukiyo.ui.components.TopBar
 import io.github.zyakusen.tsukiyo.ui.navigation.Routes
 import kotlinx.coroutines.launch
+import java.util.Locale
+
+/**
+ * 过滤浏览历史：支持空格分隔多关键词同时匹配（大小写不敏感），
+ * 匹配范围涵盖标题、社团、声优以及 RJ 号（含标准补零格式如 RJ01409639 与纯数字 ID）。
+ */
+internal fun filterHistory(items: List<HistoryItem>, query: String): List<HistoryItem> {
+    val tokens = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return items
+    return items.filter { item ->
+        val paddedRj = if (item.workId >= 1_000_000L) {
+            String.format(Locale.ROOT, "RJ%08d", item.workId)
+        } else {
+            String.format(Locale.ROOT, "RJ%06d", item.workId)
+        }
+        val plainRj = "RJ${item.workId}"
+        tokens.all { token ->
+            item.title.contains(token, ignoreCase = true) ||
+                item.circleName.contains(token, ignoreCase = true) ||
+                item.vas.contains(token, ignoreCase = true) ||
+                paddedRj.contains(token, ignoreCase = true) ||
+                plainRj.contains(token, ignoreCase = true)
+        }
+    }
+}
 
 @Composable
 fun HistoryScreen(navController: NavHostController) {
@@ -52,9 +83,16 @@ fun HistoryScreen(navController: NavHostController) {
     val settings by container.settingsStore.state.collectAsState()
     val history by container.historyStore.observe().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var showClearConfirm by remember { mutableStateOf(false) }
     // 长按某条历史 → 询问是否只删除这一条
     var deleteTarget by remember { mutableStateOf<HistoryItem?>(null) }
+
+    val filtered = remember(history, searchQuery) {
+        filterHistory(history, searchQuery)
+    }
 
     Column(Modifier.fillMaxSize()) {
         TopBar(
@@ -71,19 +109,45 @@ fun HistoryScreen(navController: NavHostController) {
         if (history.isEmpty()) {
             EmptyState("暂无浏览记录")
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                contentPadding = PaddingValues(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(history, key = { it.workId }) { item ->
-                    HistoryCard(
-                        item = item,
-                        blurNsfw = !settings.showNsfw,
-                        onClick = { navController.navigate(Routes.work(item.workId)) },
-                        onLongClick = { deleteTarget = item }
-                    )
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                placeholder = { Text("搜索历史记录…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Filled.Close, contentDescription = "清除")
+                        }
+                    }
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                singleLine = true,
+                shape = MaterialTheme.shapes.large
+            )
+
+            if (filtered.isEmpty()) {
+                EmptyState("没有找到匹配的历史记录")
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) {
+                    items(filtered, key = { it.workId }) { item ->
+                        HistoryCard(
+                            item = item,
+                            blurNsfw = !settings.showNsfw,
+                            onClick = { navController.navigate(Routes.work(item.workId)) },
+                            onLongClick = { deleteTarget = item }
+                        )
+                    }
                 }
             }
         }
