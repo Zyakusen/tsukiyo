@@ -45,34 +45,41 @@
 
 ## 🔨 从源码构建
 
-环境要求：
+### 环境要求
 
 - JDK 17
 - Android SDK（`compileSdk 36` / `build-tools 36`）
 
-首次构建前先告诉 Gradle SDK 在哪（`local.properties` 已被 `.gitignore` 忽略，不会提交）：
+### 配置 Android SDK 路径
+
+首次构建前，在项目根目录创建 `local.properties`（已被 `.gitignore` 忽略）指定 SDK 路径：
 
 ```bash
 echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties   # macOS
 # echo "sdk.dir=$ANDROID_HOME" > local.properties             # Linux / CI
 ```
 
-调试版开箱即用，无需任何签名配置：
+### 构建调试版
+
+调试版无需任何签名配置，可直接构建并运行单元测试：
 
 ```bash
+./gradlew testDebugUnitTest
 ./gradlew assembleDebug
 ```
 
-发布版：签名口令**不写进仓库**，复制 `keystore.properties.example` 为 `keystore.properties` 后填写：
+### 构建发布版
+
+发布版签名配置不包含在仓库源码中。可复制根目录下的 `keystore.properties.example` 为 `keystore.properties` 并填入签名信息：
 
 ```properties
 storeFile=app/release.keystore
-storePassword=你的口令
+storePassword=<keystore_password>
 keyAlias=tsukiyo
-keyPassword=你的口令
+keyPassword=<key_password>
 ```
 
-还没有密钥就先生成一次（口令自己定，和上面的配置保持一致）：
+如需生成新的签名密钥，可执行以下命令（密码与 `keystore.properties` 保持一致）：
 
 ```bash
 keytool -genkeypair -v \
@@ -81,19 +88,15 @@ keytool -genkeypair -v \
   -dname "CN=Tsukiyo, OU=App, O=zyakusen, L=Tokyo, ST=Tokyo, C=JP"
 ```
 
-然后：
+随后执行发布版构建：
 
 ```bash
 ./gradlew assembleRelease
 ```
 
-没有 `keystore.properties` 时，`assembleRelease` 会产出**未签名**的
-`app/build/outputs/apk/release/app-release-unsigned.apk` —— 可以用来验证构建，但不能直接分发安装。
-CI 里也可以用环境变量代替配置文件：`TSUKIYO_STORE_FILE`、`TSUKIYO_STORE_PASSWORD`、
-`TSUKIYO_KEY_ALIAS`、`TSUKIYO_KEY_PASSWORD`。
-
-> 密钥 `app/release.keystore` 与 `keystore.properties` 都已加入 `.gitignore`，不会提交到仓库。
-> 发布前请自行生成并妥善保管（丢了就无法给已安装的旧版本做覆盖升级）。
+- 未配置 `keystore.properties` 时，`assembleRelease` 会输出未签名的 `app/build/outputs/apk/release/app-release-unsigned.apk`，可用于本地验证编译与 R8 混淆结果。
+- CI 环境支持通过环境变量注入签名配置：`TSUKIYO_STORE_FILE`、`TSUKIYO_STORE_PASSWORD`、`TSUKIYO_KEY_ALIAS`、`TSUKIYO_KEY_PASSWORD`。
+- 所有 `*.keystore`、`*.jks` 与 `keystore.properties` 均已加入 `.gitignore`。请妥善备份自有发布密钥，若更换密钥将无法对已安装的旧版本进行覆盖升级。
 
 ## 🛠 技术栈
 
