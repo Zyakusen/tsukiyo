@@ -24,10 +24,13 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
       # runner 预装的 SDK 未必带 compileSdk 36，显式装一份保证可复现
       - name: Install Android SDK packages
         run: |
-          sdkmanager --licenses > /dev/null 2>&1 || true
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
           sdkmanager "platforms;android-36" "build-tools;36.0.0"
 
       - name: Unit tests
