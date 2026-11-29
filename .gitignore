@@ -5,11 +5,15 @@ build/
 
 # Android
 local.properties
-app/release.keystore
+*.keystore
+*.jks
+*.apk
+*.aab
+keystore.properties
 captures/
 dist/
 
-# 本地实验 / 草稿目录（不参与版本管理）
+# 本地实验 / 草稿目录（docs/icon.png 已由 Git 跟踪，其余草稿不参与版本管理）
 smartpath-lab/
 docs/
 
