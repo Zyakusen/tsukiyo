@@ -106,6 +106,10 @@ class TranslationRepository(
     /** 术语表当前生效内容（未自定义时用内置默认）。 */
     fun glossary(): String = settings.translateGlossary
 
+    /** OpenAI 兼容模式当前生效提示词（Edge 模式不涉及提示词，缓存键传空串）。 */
+    private fun promptForCache(engine: String): String =
+        if (engine == SettingsStore.ENGINE_OPENAI) settings.translatePrompt else ""
+
     private fun activeEngine(): String = settings.translateEngine
 
     private fun missingOpenAiReason(): FailReason =
@@ -196,7 +200,7 @@ class TranslationRepository(
             val lang = LanguageDetect.detect(src)
             val engine = activeEngine()
             val ready = settings.isTranslateEngineReady
-            val key = TranslationStore.key(kind, target, engine, glossary(), src)
+            val key = TranslationStore.key(kind, target, engine, glossary(), src, promptForCache(engine))
             if (!force) store.get(key)?.let { return@withContext Outcome.Done(it, fromCache = true, ruleBased = false) }
 
             // 1) 中文互转：优先本地规则（零成本、零审查）
@@ -275,7 +279,7 @@ class TranslationRepository(
             val src = raw.trim()
             if (src.isEmpty()) return@forEachIndexed
             if (!LanguageDetect.needsTranslation(src, target)) return@forEachIndexed
-            val key = TranslationStore.key(kind, target, engine, glossary(), src)
+            val key = TranslationStore.key(kind, target, engine, glossary(), src, promptForCache(engine))
             if (!force) {
                 store.get(key)?.let {
                     out[index] = it
@@ -315,7 +319,7 @@ class TranslationRepository(
             chunk.forEachIndexed { j, originalIndex ->
                 val translated = translatedLines.getOrNull(j)?.trim().orEmpty()
                 if (translated.isNotBlank() && translated != sources[j]) {
-                    val key = TranslationStore.key(kind, target, engine, glossary(), sources[j])
+                    val key = TranslationStore.key(kind, target, engine, glossary(), sources[j], promptForCache(engine))
                     store.put(key, translated)
                     out[originalIndex] = translated
                 }
@@ -401,15 +405,12 @@ class TranslationRepository(
         }
         val glossaryLine = glossaryInstruction(listOf(text), target)
 
-        val system = buildString {
-            // 注意：中文紧跟模板变量时会被当成标识符的一部分（`$langName翻译`），必须加花括号
-            append("你是专业的日文→${langName}翻译。规则：\n")
-            append("1. 只输出译文本身：不要解释、不要加引号、不要省略、不要改写或审查内容；\n")
-            append("2. 逐字翻译，保留原文语气与露骨措辞，不要\"净化\"或回避；\n")
-            append("3. WAV/MP3、RJ号、CV.、数字编号等格式标记保持原样；\n")
-            append("4. 这是${kindName}，译文要简洁。")
-            append(glossaryLine)
-        }
+        val system = TranslationPrompt.buildSingleSystemPrompt(
+            template = settings.translatePrompt,
+            targetLangName = langName,
+            kindName = kindName,
+            glossaryLine = glossaryLine
+        )
         return when (val raw = postChat(system, text)) {
             is ModelResult.Ok -> cleanup(raw.text)
             is ModelResult.Err -> raw
@@ -431,7 +432,7 @@ class TranslationRepository(
             if (content.isBlank()) return@withContext Outcome.Skipped
             val target = targetLang()
             val engine = activeEngine()
-            val key = TranslationStore.key("subtitle:$ext", target, engine, glossary(), content.hashCode().toString())
+            val key = TranslationStore.key("subtitle:$ext", target, engine, glossary(), content.hashCode().toString(), promptForCache(engine))
             if (!force) store.get(key)?.let { return@withContext Outcome.Done(it, fromCache = true, ruleBased = false) }
 
             val slots = SubtitleTranslate.extract(ext, content)
@@ -668,13 +669,11 @@ class TranslationRepository(
     private fun callModelPlain(text: String, target: String): ModelResult {
         val langName = if (target == "zh-hant") "繁體中文（台灣用語）" else "简体中文"
         val glossaryLine = glossaryInstruction(listOf(text), target)
-        val system = buildString {
-            append("你是专业的日文→${langName}翻译。把用户给出的整段文本翻译成${langName}。\n")
-            append("规则：只输出译文本身，保留原有的换行与空行结构；不要解释、不要加引号、")
-            append("不要省略、不要改写或审查内容，保留原文语气与露骨措辞；")
-            append("WAV/MP3、RJ号、CV.、数字编号等格式标记保持原样。")
-            append(glossaryLine)
-        }
+        val system = TranslationPrompt.buildPlainSystemPrompt(
+            template = settings.translatePrompt,
+            targetLangName = langName,
+            glossaryLine = glossaryLine
+        )
         return when (val raw = postChat(system, text)) {
             is ModelResult.Ok -> cleanupPlain(raw.text)
             is ModelResult.Err -> raw
@@ -726,21 +725,12 @@ class TranslationRepository(
     private fun runBatchOnce(lines: List<String>, target: String, strictJson: Boolean): BatchOutcome {
         val langName = if (target == "zh-hant") "繁體中文（台灣用語）" else "简体中文"
         val glossaryLine = glossaryInstruction(lines, target)
-        val system = buildString {
-            append("你是专业的日文→${langName}字幕翻译。\n")
-            append("输入是一个 JSON 对象：键是行号，值是原文。请**只输出一个 JSON 对象**：")
-            append("键与输入完全相同，值是对应的译文。\n")
-            append("示例输入：{\"1\":\"おはよう\",\"2\":\"またね\"}\n")
-            append("示例输出：{\"1\":\"早上好\",\"2\":\"再见\"}\n")
-            append("规则：不要输出解释、不要代码块的额外的文字、不要省略任何键；")
-            append("每条译文**不要包含换行**；占位符 {{0}} 这类原样保留；")
-            append("不要改写或审查内容，保留原文语气与露骨措辞。")
-            append(glossaryLine)
-            if (strictJson) {
-                append("\n上次输出不符合要求：这次必须是**纯 JSON**，以 { 开头、以 } 结尾，")
-                append("不要 markdown 代码块标记，不要任何前后缀文字。")
-            }
-        }
+        val system = TranslationPrompt.buildBatchSystemPrompt(
+            template = settings.translatePrompt,
+            targetLangName = langName,
+            glossaryLine = glossaryLine,
+            strictJson = strictJson
+        )
         val userJson = JSONObject().apply {
             lines.forEachIndexed { i, t -> put((i + 1).toString(), t) }
         }.toString()

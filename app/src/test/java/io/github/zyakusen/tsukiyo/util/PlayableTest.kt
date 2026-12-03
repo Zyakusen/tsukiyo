@@ -73,4 +73,73 @@ class PlayableTest {
         assertEquals(2, currentLrcIndex(lines, 9999))
         assertEquals(-1, currentLrcIndex(emptyList(), 1000))
     }
+
+    @Test
+    fun `parseVtt preserves all lines within a multiline cue`() {
+        val vtt = """
+            WEBVTT
+
+            00:00:01.000 --> 00:00:04.500
+            第一行台词
+            第二行台词
+            第三行台词
+
+            00:05.250 --> 00:08.000
+            短时间戳第一行
+            短时间戳第二行
+        """.trimIndent()
+        val lines = parseVtt(vtt)
+        assertEquals(2, lines.size)
+        assertEquals(1000L, lines[0].timeMs)
+        assertEquals("第一行台词\n第二行台词\n第三行台词", lines[0].text)
+        assertEquals(5250L, lines[1].timeMs)
+        assertEquals("短时间戳第一行\n短时间戳第二行", lines[1].text)
+    }
+
+    @Test
+    fun `parseVtt handles multiline srt even without blank separator lines`() {
+        val srt = """
+            1
+            00:00:01,000 --> 00:00:03,000
+            台词A1
+            台词A2
+            2
+            00:00:04,000 --> 00:00:06,000
+            台词B1
+            台词B2
+        """.trimIndent()
+        val lines = parseVtt(srt)
+        assertEquals(2, lines.size)
+        assertEquals("台词A1\n台词A2", lines[0].text)
+        assertEquals("台词B1\n台词B2", lines[1].text)
+    }
+
+    @Test
+    fun `parseLrc preserves continuation lines and merges duplicate timestamps`() {
+        val lrc = """
+            [ti:Sample]
+            [00:01.00]第一行
+            续行内容
+            [00:05.00]日本語セリフ
+            [00:05.00]中文翻译
+            [00:09.00]
+        """.trimIndent()
+        val lines = parseLrc(lrc)
+        assertEquals(3, lines.size)
+        assertEquals(1000L, lines[0].timeMs)
+        assertEquals("第一行\n续行内容", lines[0].text)
+        assertEquals(5000L, lines[1].timeMs)
+        assertEquals("日本語セリフ\n中文翻译", lines[1].text)
+        assertEquals(9000L, lines[2].timeMs)
+        assertEquals("", lines[2].text)
+    }
+
+    @Test
+    fun `SubtitleTranslate extracts and rebuilds lrc continuation lines`() {
+        val lrc = "[00:01.00]おはよう\n今日もよろしく\n[00:05.00]おやすみ"
+        val extracted = SubtitleTranslate.extract("lrc", lrc)
+        assertEquals(listOf("おはよう", "今日もよろしく", "おやすみ"), extracted)
+        val rebuilt = SubtitleTranslate.rebuild("lrc", lrc, listOf("早上好", "今天也请多关照", "晚安"))
+        assertEquals("[00:01.00]早上好\n今天也请多关照\n[00:05.00]晚安", rebuilt)
+    }
 }

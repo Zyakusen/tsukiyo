@@ -116,20 +116,20 @@ class SearchViewModel(private val container: AppContainer) : ViewModel() {
     fun addFilter(filter: SearchFilter) {
         val idx = filters.indexOfFirst { it.type == filter.type && it.name == filter.name }
         if (idx >= 0) filters[idx] = filter else filters.add(filter)
-        refreshDebounced()
+        refresh()
     }
 
     fun toggleFilter(filter: SearchFilter) {
         val idx = filters.indexOfFirst { it.raw == filter.raw }
         if (idx >= 0) {
             filters[idx] = filter.toggleExclude()
-            refreshDebounced()
+            refresh()
         }
     }
 
     fun removeFilter(filter: SearchFilter) {
         filters.removeAll { it.raw == filter.raw }
-        refreshDebounced()
+        refresh()
     }
 
     /** 回到第 1 页重新加载（新搜索、修改筛选或排序时调用）。 */

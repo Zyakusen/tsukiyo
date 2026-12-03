@@ -362,13 +362,12 @@ fun <T> PagedGrid(
     columns: Int = 2,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(12.dp),
+    gridState: LazyGridState = androidx.compose.runtime.saveable.rememberSaveable(
+        saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver
+    ) { androidx.compose.foundation.lazy.grid.LazyGridState() },
     key: ((T) -> Any)? = null,
     itemContent: @Composable (T) -> Unit
 ) {
-    // 用 rememberSaveable：离开列表页（进作品详情再返回）时保留滚动位置，而不是回到顶部
-    val gridState: LazyGridState = androidx.compose.runtime.saveable.rememberSaveable(
-        saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver
-    ) { androidx.compose.foundation.lazy.grid.LazyGridState() }
     val scope = rememberCoroutineScope()
 
     // 首次加载（列表还空着）→ 整页居中的加载圈；以前这里是空白，用户不知道在加载

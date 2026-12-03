@@ -11,8 +11,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -77,11 +84,18 @@ internal fun filterHistory(items: List<HistoryItem>, query: String): List<Histor
     }
 }
 
+/** 跨详情页跳转保留历史流最新快照，避免返回首帧闪烁空列表导致网格卸载回顶。 */
+private class HistoryViewModel(container: io.github.zyakusen.tsukiyo.data.AppContainer) : ViewModel() {
+    val history: StateFlow<List<HistoryItem>> = container.historyStore.observe()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+}
+
 @Composable
 fun HistoryScreen(navController: NavHostController) {
     val container = LocalContainer.current
     val settings by container.settingsStore.state.collectAsState()
-    val history by container.historyStore.observe().collectAsState(initial = emptyList())
+    val vm: HistoryViewModel = viewModel { HistoryViewModel(container) }
+    val history by vm.history.collectAsState()
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -93,6 +107,7 @@ fun HistoryScreen(navController: NavHostController) {
     val filtered = remember(history, searchQuery) {
         filterHistory(history, searchQuery)
     }
+    val gridState = rememberSaveable(saver = LazyGridState.Saver) { LazyGridState() }
 
     Column(Modifier.fillMaxSize()) {
         TopBar(
@@ -135,6 +150,7 @@ fun HistoryScreen(navController: NavHostController) {
             } else {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
+                    state = gridState,
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),

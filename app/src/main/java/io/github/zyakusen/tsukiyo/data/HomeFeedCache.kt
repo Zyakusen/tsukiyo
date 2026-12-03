@@ -34,13 +34,28 @@ class HomeFeedCache(context: Context) {
         }.getOrDefault(emptyList())
     }
 
+    /** 检查缓存是否在指定新鲜期 [maxAgeMs] 内（用于决定是否需要后台静默刷新）。 */
+    fun isFresh(key: String, maxAgeMs: Long): Boolean {
+        val f = File(dir, "$key.json")
+        if (!f.exists()) return false
+        return runCatching {
+            val e = gson.fromJson<Entry>(f.readText(), type) ?: return false
+            e.works.isNotEmpty() && (System.currentTimeMillis() - e.time) <= maxAgeMs
+        }.getOrDefault(false)
+    }
+
     fun put(key: String, works: List<Work>) {
         if (works.isEmpty()) return
         runCatching { File(dir, "$key.json").writeText(gson.toJson(Entry(works, System.currentTimeMillis()))) }
     }
 
+    fun clear(key: String) {
+        runCatching { File(dir, "$key.json").delete() }
+    }
+
     companion object {
         const val KEY_POPULAR = "popular"
         const val KEY_RECOMMEND = "recommend"
+        const val KEY_LOCAL_RECOMMEND = "local_recommend"
     }
 }

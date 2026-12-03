@@ -47,8 +47,67 @@ val privacyOptions = listOf(
 
 fun privacyLabel(value: Int?): String = privacyOptions.firstOrNull { it.value == value }?.label ?: "私享"
 
-fun tagDisplayName(tag: Tag, lang: String): String =
-    tag.i18n?.get(lang)?.name?.takeIf { it.isNotBlank() } ?: tag.name ?: ""
+private val KANA_REGEX = Regex("[\u3040-\u30FF]")
+
+fun tagDisplayName(tag: Tag, lang: String): String {
+    val localized = (tag.i18n?.get(lang)
+        ?: tag.i18n?.entries?.firstOrNull { it.key.equals(lang, ignoreCase = true) }?.value)
+        ?.name
+        ?.takeIf { it.isNotBlank() }
+    val raw = tag.name?.takeIf { it.isNotBlank() }
+    // 防御上游偶发将日文误写入 zh-cn（如 2026-11-27 站点故障）：当 zh-cn 含假名而原始 name 不含假名时回退 raw
+    if (lang.equals("zh-cn", ignoreCase = true) &&
+        localized != null &&
+        raw != null &&
+        KANA_REGEX.containsMatchIn(localized) &&
+        !KANA_REGEX.containsMatchIn(raw)
+    ) {
+        return raw
+    }
+    return localized ?: raw ?: ""
+}
+
+/** 通用筛选词匹配：去除首尾空格、忽略大小写，并兼容去空格匹配（如 `honeynoir` 匹配 `HONEY NOIR`）。 */
+fun filterTextMatches(candidate: String?, query: String, extraQueries: List<String> = emptyList()): Boolean {
+    val q = query.trim()
+    if (q.isEmpty()) return true
+    val text = candidate?.takeIf { it.isNotBlank() } ?: return false
+    val queries = buildList(1 + extraQueries.size) {
+        add(q)
+        extraQueries.forEach { eq ->
+            val trimmed = eq.trim()
+            if (trimmed.isNotEmpty() && !trimmed.equals(q, ignoreCase = true)) add(trimmed)
+        }
+    }
+    val compactText by lazy { text.filterNot { it.isWhitespace() } }
+    return queries.any { term ->
+        if (text.contains(term, ignoreCase = true)) return@any true
+        val compactTerm = term.filterNot { it.isWhitespace() }
+        compactTerm.isNotEmpty() && compactText.contains(compactTerm, ignoreCase = true)
+    }
+}
+
+/**
+ * 标签筛选匹配：除当前显示名外，同时匹配原始名、全部多语种译名与历史曾用名
+ * （例如搜「环绕音」可命中「双声道立体声/人头麦」，搜中文/日文/英文均可定位）。
+ */
+fun tagMatchesQuery(
+    tag: Tag,
+    query: String,
+    lang: String,
+    extraQueries: List<String> = emptyList()
+): Boolean {
+    if (query.isBlank()) return true
+    if (filterTextMatches(tagDisplayName(tag, lang), query, extraQueries)) return true
+    if (filterTextMatches(tag.name, query, extraQueries)) return true
+    tag.i18n?.values?.forEach { entry ->
+        if (filterTextMatches(entry.name, query, extraQueries)) return true
+        entry.history?.forEach { hist ->
+            if (filterTextMatches(hist.name, query, extraQueries)) return true
+        }
+    }
+    return false
+}
 
 /** 低愿力标签：网站已做分类，voteStatus==0 即低愿力（筛选不采纳、网页上显示为灰色）。 */
 fun isLowVoteTag(tag: Tag): Boolean = tag.voteStatus == 0

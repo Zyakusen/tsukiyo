@@ -44,6 +44,11 @@ class SettingsStore(context: Context) {
         const val ENGINE_EDGE = "edge"
         const val ENGINE_OPENAI = "openai"
 
+        // 详情页相似作品本地策略：三态
+        const val SIMILAR_MODE_OFF = "off"
+        const val SIMILAR_MODE_FALLBACK = "fallback"
+        const val SIMILAR_MODE_ALWAYS = "always"
+
         /**
          * 读取效果音偏好模式，并兼容旧键。
          *
@@ -124,6 +129,34 @@ class SettingsStore(context: Context) {
         set(value) {
             prefs.edit().putBoolean("showRecommendAtHome", value).apply()
             _state.value = _state.value.copy(showRecommendAtHome = value)
+        }
+
+    /** 登录后是否使用客户端本地个性化推荐代替官方「推荐作品」。 */
+    var useLocalRecommend: Boolean
+        get() = prefs.getBoolean("useLocalRecommend", false)
+        set(value) {
+            prefs.edit().putBoolean("useLocalRecommend", value).apply()
+            _state.value = _state.value.copy(useLocalRecommend = value)
+        }
+
+    /** 详情页相似作品本地策略：`off`（仅官方）/ `fallback`（默认，官方无结果时补全）/ `always`（始终本地）。 */
+    var localSimilarMode: String
+        get() = when (prefs.getString("localSimilarMode", SIMILAR_MODE_FALLBACK)) {
+            SIMILAR_MODE_OFF -> SIMILAR_MODE_OFF
+            SIMILAR_MODE_ALWAYS -> SIMILAR_MODE_ALWAYS
+            else -> SIMILAR_MODE_FALLBACK
+        }
+        set(value) {
+            prefs.edit().putString("localSimilarMode", value).apply()
+            _state.value = _state.value.copy(localSimilarMode = value)
+        }
+
+    /** 本地推荐与本地相似作品是否开启高口碑优先筛选（贝叶斯评分 + 下载热度过滤）。 */
+    var localRecommendHighQuality: Boolean
+        get() = prefs.getBoolean("localRecommendHighQuality", true)
+        set(value) {
+            prefs.edit().putBoolean("localRecommendHighQuality", value).apply()
+            _state.value = _state.value.copy(localRecommendHighQuality = value)
         }
 
     // 快进 30s / 后退 5s：与 asmr.one 网站设置默认值一致（forwardSeekTime=30、rewindSeekTime=5）
@@ -251,6 +284,13 @@ class SettingsStore(context: Context) {
             prefs.edit().putString("translateGlossary", value).apply()
         }
 
+    /** OpenAI 兼容接口翻译提示词；未自定义时返回内置默认。 */
+    var translatePrompt: String
+        get() = prefs.getString("translatePrompt", null) ?: TranslationPrompt.DEFAULT
+        set(value) {
+            prefs.edit().putString("translatePrompt", value).apply()
+        }
+
     /** OpenAI 兼容引擎配置是否完整（地址 + Key + 模型都要有）。 */
     val isOpenAiReady: Boolean
         get() = translateBaseUrl.isNotBlank() &&
@@ -271,6 +311,9 @@ data class SettingsState(
     val tagLanguage: String = "zh-cn",
     val showPopularAtHome: Boolean = true,
     val showRecommendAtHome: Boolean = true,
+    val useLocalRecommend: Boolean = false,
+    val localSimilarMode: String = SettingsStore.SIMILAR_MODE_FALLBACK,
+    val localRecommendHighQuality: Boolean = true,
     val forwardSeekSeconds: Int = 30,
     val rewindSeekSeconds: Int = 5,
     val audioTypeOrder: List<String> = SettingsStore.AUDIO_TYPES,
@@ -293,6 +336,13 @@ data class SettingsState(
                 tagLanguage = prefs.getString("tagLanguage", "zh-cn") ?: "zh-cn",
                 showPopularAtHome = prefs.getBoolean("showPopularAtHome", true),
                 showRecommendAtHome = prefs.getBoolean("showRecommendAtHome", true),
+                useLocalRecommend = prefs.getBoolean("useLocalRecommend", false),
+                localSimilarMode = when (prefs.getString("localSimilarMode", SettingsStore.SIMILAR_MODE_FALLBACK)) {
+                    SettingsStore.SIMILAR_MODE_OFF -> SettingsStore.SIMILAR_MODE_OFF
+                    SettingsStore.SIMILAR_MODE_ALWAYS -> SettingsStore.SIMILAR_MODE_ALWAYS
+                    else -> SettingsStore.SIMILAR_MODE_FALLBACK
+                },
+                localRecommendHighQuality = prefs.getBoolean("localRecommendHighQuality", true),
                 forwardSeekSeconds = prefs.getInt("forwardSeekSeconds", 30),
                 rewindSeekSeconds = prefs.getInt("rewindSeekSeconds", 5),
                 audioTypeOrder = order,

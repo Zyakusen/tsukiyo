@@ -107,10 +107,15 @@ object NetworkModule {
         if (cacheDir != null) {
             getOrCreateCache(cacheDir)?.let { builder.cache(it) }
             builder.addInterceptor { chain ->
-                val response = chain.proceed(chain.request())
-                if (chain.request().method == "GET") {
+                val req = chain.request()
+                val response = chain.proceed(req)
+                if (req.method == "GET") {
+                    val path = req.url.encodedPath
+                    // 用户实时可变的个人接口（评分/进度/播放列表）不强加 5 分钟缓存，避免操作后短时间读到旧数据
+                    val isUserMutable = path.contains("/api/review") || path.contains("/api/playlist/")
+                    val cacheControl = if (isUserMutable) "no-cache, no-store" else "public, max-age=300"
                     response.newBuilder()
-                        .header("Cache-Control", "public, max-age=300")
+                        .header("Cache-Control", cacheControl)
                         .build()
                 } else {
                     response

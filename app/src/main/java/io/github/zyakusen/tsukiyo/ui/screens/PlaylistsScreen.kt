@@ -18,7 +18,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -68,18 +72,60 @@ import kotlinx.coroutines.launch
 
 private fun favoriteBadge(work: Work): String? {
     val p = work.progress?.let { progressLabel(it) }
-    val r = work.userRating?.let { "★$it" }
+    val r = work.userRating?.takeIf { it > 0.0 }?.let {
+        if (it % 1.0 == 0.0) "★${it.toInt()}" else "★$it"
+    }
     return listOfNotNull(p, r).joinToString(" · ").ifBlank { null }
 }
 
 /** 收藏页「评价」分类的哨兵值（非真实 API 过滤值，客户端按 userRating 过滤）。 */
 private const val RATED_FILTER = "rated"
 
+/**
+ * 收藏页分页状态 ViewModel：归属当前导航栈条目，进作品详情再返回时保留全部已加载页，
+ * 避免重建空列表导致 [PagedGrid] 卸载并回顶。
+ */
+private class FavoritesViewModel(private val container: io.github.zyakusen.tsukiyo.data.AppContainer) : ViewModel() {
+    private var lastKey: Triple<String?, Boolean, Boolean>? = null
+    var paging by mutableStateOf(PagingState<Work> { emptyList<Work>() to 0 })
+        private set
+
+    fun ensureLoaded(filter: String?, isRealUser: Boolean, subtitlesOnly: Boolean) {
+        val key = Triple(filter, isRealUser, subtitlesOnly)
+        if (key == lastKey) return
+        lastKey = key
+        val state = PagingState<Work> { page ->
+            if (!isRealUser) {
+                emptyList<Work>() to 0
+            } else if (filter == RATED_FILTER) {
+                val resp = container.repository.getReviews(
+                    order = "updated_at", sort = "desc", page = page, pageSize = 50, filter = null
+                )
+                val works = resp.works ?: emptyList()
+                works.forEach { w -> w.id?.let { id -> container.reviewStore.saveAll(id, w.userRating?.takeIf { it > 0.0 }, w.reviewText, w.progress) } }
+                (works.filter { (it.userRating ?: 0.0) > 0.0 || !it.reviewText.isNullOrBlank() }) to Int.MAX_VALUE
+            } else {
+                val resp = container.repository.getReviews(
+                    order = "updated_at", sort = "desc", page = page, pageSize = 20, filter = filter
+                )
+                val works = resp.works ?: emptyList()
+                works.forEach { w -> w.id?.let { id -> container.reviewStore.saveAll(id, w.userRating?.takeIf { it > 0.0 }, w.reviewText, w.progress) } }
+                works to (resp.pagination?.totalCount ?: Int.MAX_VALUE)
+            }
+        }
+        paging = state
+        if (isRealUser) {
+            viewModelScope.launch { state.refresh() }
+        }
+    }
+}
+
 @Composable
 fun FavoritesScreen(navController: NavHostController) {
     val container = LocalContainer.current
     val auth by container.authManager.state.collectAsState()
     val settings by container.settingsStore.state.collectAsState()
+    val vm: FavoritesViewModel = viewModel { FavoritesViewModel(container) }
 
     /**
      * 当前分类。用 [rememberSaveable] 而不是 remember 是要这个语义：
@@ -93,29 +139,11 @@ fun FavoritesScreen(navController: NavHostController) {
     val filter: String? = filterName.ifBlank { null }
     val scope = rememberCoroutineScope()
 
-    val paging = remember(filter, auth.isRealUser, settings.subtitlesOnly) {
-        PagingState<Work> { page ->
-            if (!auth.isRealUser) {
-                (emptyList<Work>()) to 0
-            } else if (filter == RATED_FILTER) {
-                val resp = container.repository.getReviews(
-                    order = "updated_at", sort = "desc", page = page, pageSize = 50, filter = null
-                )
-                val works = resp.works ?: emptyList()
-                works.forEach { w -> w.id?.let { id -> container.reviewStore.saveAll(id, w.userRating, w.reviewText, w.progress) } }
-                (works.filter { it.userRating != null }) to Int.MAX_VALUE
-            } else {
-                val resp = container.repository.getReviews(
-                    order = "updated_at", sort = "desc", page = page, pageSize = 20, filter = filter
-                )
-                val works = resp.works ?: emptyList()
-                works.forEach { w -> w.id?.let { id -> container.reviewStore.saveAll(id, w.userRating, w.reviewText, w.progress) } }
-                works to (resp.pagination?.totalCount ?: Int.MAX_VALUE)
-            }
-        }
+    LaunchedEffect(filter, auth.isRealUser, settings.subtitlesOnly) {
+        vm.ensureLoaded(filter, auth.isRealUser, settings.subtitlesOnly)
     }
-
-    LaunchedEffect(paging) { if (auth.isRealUser) paging.refresh() }
+    val paging = vm.paging
+    val gridState = rememberSaveable(filterName, saver = LazyGridState.Saver) { LazyGridState() }
 
     Column(Modifier.fillMaxSize()) {
         TopBar(
@@ -141,7 +169,7 @@ fun FavoritesScreen(navController: NavHostController) {
         when {
             !auth.isRealUser -> EmptyState("请先登录以查看")
             paging.items.isEmpty() && !paging.refreshing -> EmptyState("暂无收藏，去标记进度或评分吧")
-            else -> PagedGrid(state = paging, key = { it.id ?: 0L }) { work ->
+            else -> PagedGrid(state = paging, gridState = gridState, key = { it.id ?: 0L }) { work ->
                 // 收藏页：不显示平均评分与下载数（角标里的"进度 + 我自己的评分"保留）
                 WorkCard(
                     work,
@@ -280,7 +308,11 @@ fun PlaylistsScreen(navController: NavHostController) {
                     deleting = null
                     scope.launch {
                         runCatching { container.repository.deletePlaylist(pl.id!!) }
-                            .onSuccess { Toast.makeText(context, "已删除", Toast.LENGTH_SHORT).show(); refresh() }
+                            .onSuccess {
+                                container.markLocalRecommendDirty()
+                                Toast.makeText(context, "已删除", Toast.LENGTH_SHORT).show()
+                                refresh()
+                            }
                             .onFailure { Toast.makeText(context, "删除失败：${it.message}", Toast.LENGTH_SHORT).show() }
                     }
                 }) { Text("删除", color = MaterialTheme.colorScheme.error) }
@@ -336,7 +368,11 @@ private fun ImportPlaylistDialog(
                     scope.launch {
                         busy = true
                         runCatching { container.repository.importPlaylist(id) }
-                            .onSuccess { Toast.makeText(context, "已导入", Toast.LENGTH_SHORT).show(); onDone() }
+                            .onSuccess {
+                                container.markLocalRecommendDirty()
+                                Toast.makeText(context, "已导入", Toast.LENGTH_SHORT).show()
+                                onDone()
+                            }
                             .onFailure { Toast.makeText(context, "导入失败：${it.message}", Toast.LENGTH_SHORT).show() }
                         busy = false
                     }
@@ -402,7 +438,10 @@ private fun PlaylistEditDialog(
                                             Toast.makeText(context, "未识别到作品", Toast.LENGTH_SHORT).show()
                                         } else {
                                             runCatching { container.repository.addWorksToPlaylist(playlistId!!, ids) }
-                                                .onSuccess { Toast.makeText(context, "已导入 ${ids.size} 个作品", Toast.LENGTH_SHORT).show() }
+                                                .onSuccess {
+                                                    container.markLocalRecommendDirty()
+                                                    Toast.makeText(context, "已导入 ${ids.size} 个作品", Toast.LENGTH_SHORT).show()
+                                                }
                                                 .onFailure { Toast.makeText(context, "导入失败：${it.message}", Toast.LENGTH_SHORT).show() }
                                         }
                                     }
@@ -455,17 +494,34 @@ fun PlaylistWorksScreen(playlistId: String, navController: NavHostController) {
     }
 }
 
+/** 播放列表作品页分页状态 ViewModel：进详情再返回时保留已加载页与滚动位置。 */
+private class PlaylistWorksViewModel(private val container: io.github.zyakusen.tsukiyo.data.AppContainer) : ViewModel() {
+    private var lastKey: Pair<String, Boolean>? = null
+    var paging by mutableStateOf(PagingState<Work> { emptyList<Work>() to 0 })
+        private set
+
+    fun ensureLoaded(playlistId: String, subtitlesOnly: Boolean) {
+        val key = playlistId to subtitlesOnly
+        if (key == lastKey) return
+        lastKey = key
+        val state = PagingState<Work> { page ->
+            val resp = container.repository.getPlaylistWorks(playlistId, page, 20)
+            (resp.works ?: emptyList()) to (resp.pagination?.totalCount ?: Int.MAX_VALUE)
+        }
+        paging = state
+        viewModelScope.launch { state.refresh() }
+    }
+}
+
 @Composable
 private fun PlaylistWorksGrid(playlistId: String, navController: NavHostController) {
     val container = LocalContainer.current
     val settings by container.settingsStore.state.collectAsState()
-    val paging = remember(playlistId, settings.subtitlesOnly) {
-        PagingState<Work> { page ->
-            val resp = container.repository.getPlaylistWorks(playlistId, page, 20)
-            (resp.works ?: emptyList()) to (resp.pagination?.totalCount ?: Int.MAX_VALUE)
-        }
+    val vm: PlaylistWorksViewModel = viewModel { PlaylistWorksViewModel(container) }
+    LaunchedEffect(playlistId, settings.subtitlesOnly) {
+        vm.ensureLoaded(playlistId, settings.subtitlesOnly)
     }
-    LaunchedEffect(paging) { paging.refresh() }
+    val paging = vm.paging
 
     if (paging.items.isEmpty() && !paging.refreshing) {
         EmptyState("暂无内容")

@@ -61,6 +61,7 @@ import io.github.zyakusen.tsukiyo.ui.screens.BrowseScreen
 import io.github.zyakusen.tsukiyo.ui.screens.DownloadsScreen
 import io.github.zyakusen.tsukiyo.ui.screens.FavoritesScreen
 import io.github.zyakusen.tsukiyo.ui.screens.HistoryScreen
+import io.github.zyakusen.tsukiyo.ui.screens.LocalRecommendSettingsScreen
 import io.github.zyakusen.tsukiyo.ui.screens.LoginScreen
 import io.github.zyakusen.tsukiyo.ui.screens.PlayerScreen
 import io.github.zyakusen.tsukiyo.ui.screens.PlaylistWorksScreen
@@ -94,6 +95,9 @@ object Routes {
 
     /** 翻译设置（目标语言 / 引擎 / 术语表 / 缓存）。 */
     const val TRANSLATION = "translation"
+
+    /** 本地个性化推荐设置（首页推荐覆盖 / 相似作品策略 / 高口碑筛选 / 缓存）。 */
+    const val LOCAL_RECOMMEND = "local_recommend"
 }
 
 private data class TopLevelDestination(
@@ -287,6 +291,7 @@ fun AppNavHost(navController: NavHostController = rememberNavController()) {    
             composable(Routes.LOGIN) { OpaqueScreen { LoginScreen(navController) } }
             composable(Routes.SETTINGS) { OpaqueScreen { SettingsScreen(navController) } }
             composable(Routes.TRANSLATION) { OpaqueScreen { TranslationSettingsScreen(navController) } }
+            composable(Routes.LOCAL_RECOMMEND) { OpaqueScreen { LocalRecommendSettingsScreen(navController) } }
         }
     }
 

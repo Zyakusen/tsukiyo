@@ -75,15 +75,53 @@ fun baseName(title: String): String {
  * 与 `（SE無し）` 这类括号标记，导致字幕明明就在同一作品里却不显示。
  */
 
-/** 解析 .lrc 字幕文本（支持 [mm:ss.cc] 与 [hh:mm:ss.cc] 两种时间戳）。 */
+private data class MutableLrcEntry(val timeMs: Long, val text: StringBuilder)
+
+private fun mergeSameTimestamp(entries: List<LrcLine>): List<LrcLine> {
+    if (entries.size <= 1) return entries
+    val sorted = entries.sortedBy { it.timeMs }
+    val merged = ArrayList<LrcLine>(sorted.size)
+    for (entry in sorted) {
+        val last = merged.lastOrNull()
+        if (last != null && last.timeMs == entry.timeMs) {
+            val combined = when {
+                last.text.isEmpty() -> entry.text
+                entry.text.isEmpty() -> last.text
+                else -> "${last.text}\n${entry.text}"
+            }
+            merged[merged.lastIndex] = LrcLine(last.timeMs, combined)
+        } else {
+            merged.add(entry)
+        }
+    }
+    return merged
+}
+
+/** 解析 .lrc 字幕文本（支持 [mm:ss.cc] 与 [hh:mm:ss.cc]，支持同时间戳多行与无时间戳续行）。 */
 fun parseLrc(content: String): List<LrcLine> {
-    val lines = mutableListOf<LrcLine>()
+    val entries = mutableListOf<MutableLrcEntry>()
+    val active = mutableListOf<MutableLrcEntry>()
     val timeTag = Regex("""\[(\d{1,3}):(\d{1,2})(?::(\d{1,2}))?(?:[.:](\d{1,3}))?]""")
-    for (raw in content.lineSequence()) {
+    val metaTag = Regex("""^\[[a-zA-Z#]+:.*]$""")
+    for (raw in content.removePrefix("\uFEFF").lineSequence()) {
         val line = raw.trim()
-        if (line.isEmpty()) continue
+        if (line.isEmpty()) {
+            active.clear()
+            continue
+        }
         val matches = timeTag.findAll(line).toList()
-        if (matches.isEmpty()) continue
+        if (matches.isEmpty()) {
+            if (metaTag.matches(line)) {
+                active.clear()
+            } else if (active.isNotEmpty()) {
+                for (entry in active) {
+                    if (entry.text.isNotEmpty()) entry.text.append('\n')
+                    entry.text.append(line)
+                }
+            }
+            continue
+        }
+        active.clear()
         val text = line.substring(line.lastIndexOf(']') + 1).trim()
         for (m in matches) {
             val g1 = m.groupValues[1].toLongOrNull() ?: 0L
@@ -97,48 +135,88 @@ fun parseLrc(content: String): List<LrcLine> {
             } else {
                 g1 * 60_000 + g2 * 1000 + frac
             }
-            lines.add(LrcLine(timeMs, text))
+            val entry = MutableLrcEntry(timeMs, StringBuilder(text))
+            entries.add(entry)
+            active.add(entry)
         }
     }
-    return lines.sortedBy { it.timeMs }
+    return mergeSameTimestamp(entries.map { LrcLine(it.timeMs, it.text.toString()) })
 }
 
-/** 解析 WebVTT 字幕文本（时间戳行与文本行分开）。SRT 的毫秒分隔符是逗号，一并兼容。 */
+private val VTT_TIME_TAG = Regex("""(?:(\d{1,3}):)?(\d{1,2}):(\d{2})[.,](\d{1,3})\s*-->""")
+
+private fun parseVttStartMs(m: MatchResult): Long {
+    val g1 = m.groupValues[1].takeIf { it.isNotEmpty() }?.toLongOrNull()
+    val g2 = m.groupValues[2].toLongOrNull() ?: 0L
+    val g3 = m.groupValues[3].toLongOrNull() ?: 0L
+    val ms = m.groupValues[4].padEnd(3, '0').take(3).toLongOrNull() ?: 0L
+    return if (g1 != null) {
+        g1 * 3_600_000 + g2 * 60_000 + g3 * 1000 + ms
+    } else {
+        g2 * 60_000 + g3 * 1000 + ms
+    }
+}
+
+/** 解析 WebVTT / SRT 字幕文本（兼容多行台词、逗号毫秒与 mm:ss.mmm 短时间戳）。 */
 fun parseVtt(content: String): List<LrcLine> {
-    val lines = mutableListOf<LrcLine>()
-    val timeTag = Regex("""(\d{1,3}):(\d{2}):(\d{2})[.,](\d{3})\s*-->""")
+    val result = mutableListOf<LrcLine>()
+    val rawLines = content.removePrefix("\uFEFF").lines()
     var startMs: Long? = null
-    for (raw in content.lineSequence()) {
-        val line = raw.trim()
-        val m = timeTag.find(line)
+    val cueLines = mutableListOf<String>()
+    var inIgnoredBlock = false
+
+    fun flush() {
+        val start = startMs
+        if (start != null && cueLines.isNotEmpty()) {
+            result.add(LrcLine(start, cueLines.joinToString("\n")))
+        }
+        startMs = null
+        cueLines.clear()
+    }
+
+    for (i in rawLines.indices) {
+        val line = rawLines[i].trim()
+        val m = VTT_TIME_TAG.find(line)
         when {
             m != null -> {
-                val h = m.groupValues[1].toLongOrNull() ?: 0L
-                val min = m.groupValues[2].toLongOrNull() ?: 0L
-                val sec = m.groupValues[3].toLongOrNull() ?: 0L
-                val ms = m.groupValues[4].toLongOrNull() ?: 0L
-                startMs = h * 3_600_000 + min * 60_000 + sec * 1000 + ms
+                flush()
+                inIgnoredBlock = false
+                startMs = parseVttStartMs(m)
             }
-            line.isEmpty() || line.startsWith("WEBVTT") || line.startsWith("NOTE") || line.startsWith("STYLE") -> startMs = null
+            line.isEmpty() -> {
+                flush()
+                inIgnoredBlock = false
+            }
+            line.startsWith("NOTE") || line.startsWith("STYLE") || line.startsWith("REGION") -> {
+                flush()
+                inIgnoredBlock = true
+            }
+            inIgnoredBlock || line.startsWith("WEBVTT") || line.startsWith("Kind:") || line.startsWith("Language:") -> {
+                // 跳过文件头与 NOTE/STYLE/REGION 块
+            }
             startMs != null -> {
-                lines.add(LrcLine(startMs, line))
-                startMs = null
+                // 兼容无空行分隔的 SRT：若当前行为纯数字且下一行是时间戳，则视为下一条的序号
+                val nextLine = rawLines.getOrNull(i + 1)?.trim().orEmpty()
+                if (line.all { it.isDigit() } && VTT_TIME_TAG.containsMatchIn(nextLine)) {
+                    flush()
+                } else {
+                    cueLines.add(line)
+                }
             }
         }
     }
-    return lines.sortedBy { it.timeMs }
+    flush()
+    return mergeSameTimestamp(result)
 }
 
 /** 根据内容自动识别 LRC / WebVTT 并解析。 */
 fun parseSubtitle(content: String): List<LrcLine> {
-    val trimmed = content.trimStart()
+    val trimmed = content.removePrefix("\uFEFF").trimStart()
     return if (trimmed.startsWith("WEBVTT") || trimmed.contains("-->")) parseVtt(content) else parseLrc(content)
 }
 
 /** 将 WebVTT / SRT 文本转换为 LRC 文本（时间戳换算为 [mm:ss.xx]，多行文本合并为一行）。 */
 fun vttToLrc(content: String): String {
-    // SRT 的时间戳用逗号分隔毫秒（00:00:01,000），这里与点号一起兼容
-    val timeTag = Regex("""(\d{2}):(\d{2}):(\d{2})[.,](\d{3})\s*-->""")
     val out = StringBuilder()
     var cueStart: Long? = null
     val cueText = StringBuilder()
@@ -157,20 +235,18 @@ fun vttToLrc(content: String): String {
         cueText.clear()
     }
 
-    for (raw in content.lineSequence()) {
+    for (raw in content.removePrefix("\uFEFF").lineSequence()) {
         val line = raw.trim()
-        val m = timeTag.find(line)
+        val m = VTT_TIME_TAG.find(line)
         when {
             m != null -> {
                 flush()
-                cueStart = m.groupValues[1].toLongOrNull()?.times(3_600_000)
-                    ?.plus((m.groupValues[2].toLongOrNull() ?: 0L) * 60_000)
-                    ?.plus((m.groupValues[3].toLongOrNull() ?: 0L) * 1000)
-                    ?.plus(m.groupValues[4].toLongOrNull() ?: 0L)
+                cueStart = parseVttStartMs(m)
             }
             line.isEmpty() -> flush()
             cueStart != null && !line.startsWith("WEBVTT") && !line.startsWith("NOTE") &&
-                !line.startsWith("STYLE") && !line.startsWith("Kind:") && !line.startsWith("Language:") -> {
+                !line.startsWith("STYLE") && !line.startsWith("REGION") &&
+                !line.startsWith("Kind:") && !line.startsWith("Language:") -> {
                 if (cueText.isNotEmpty()) cueText.append('\n')
                 cueText.append(line)
             }

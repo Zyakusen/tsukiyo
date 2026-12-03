@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,7 +36,9 @@ import io.github.zyakusen.tsukiyo.data.model.Tag
 import io.github.zyakusen.tsukiyo.data.model.Va
 import io.github.zyakusen.tsukiyo.util.FilterType
 import io.github.zyakusen.tsukiyo.util.SearchFilter
+import io.github.zyakusen.tsukiyo.util.filterTextMatches
 import io.github.zyakusen.tsukiyo.util.tagDisplayName
+import io.github.zyakusen.tsukiyo.util.tagMatchesQuery
 
 /**
  * 筛选条件选择弹窗（标签 / 社团 / 声优 / 时长 / 评分 …）。
@@ -61,14 +64,18 @@ fun FilterPickerDialog(
     var vas by remember { mutableStateOf<List<Va>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
     var refreshKey by remember { mutableStateOf(0) }
-    val tagLanguage = container.settingsStore.tagLanguage
+    val settings by container.settingsStore.state.collectAsState()
+    val tagLanguage = settings.tagLanguage
 
     LaunchedEffect(type, refreshKey) {
         loaded = false
         when (type) {
             FilterType.TAG -> tags = container.repository.getTags(force = refreshKey > 0)
+                .sortedByDescending { it.count ?: 0 }
             FilterType.CIRCLE -> circles = container.repository.getCircles(force = refreshKey > 0)
+                .sortedByDescending { it.count ?: 0 }
             FilterType.VA -> vas = container.repository.getVas(force = refreshKey > 0)
+                .sortedByDescending { it.count ?: 0 }
             else -> {}
         }
         loaded = true
@@ -175,34 +182,74 @@ fun FilterPickerDialog(
                         if (!loaded) {
                             Text("加载中…", modifier = Modifier.padding(16.dp))
                         } else {
-                            LazyColumn(Modifier.padding(top = 8.dp)) {
-                                when (type) {
-                                    FilterType.TAG -> items(tags.filter { t -> searchText.isBlank() || tagDisplayName(t, tagLanguage).contains(searchText, true) }) { t ->
-                                        val name = tagDisplayName(t, tagLanguage)
-                                        FilterOptionRow(
-                                            label = name,
-                                            favorited = if (favoritesMode) favorites.contains(FilterType.TAG, name) else null,
-                                            onClick = { onRow(name) }
-                                        )
+                            // 繁体输入同时尝试转简体匹配（如「雙聲道」「女僕」）
+                            val extraQueries = remember(searchText) {
+                                val trimmed = searchText.trim()
+                                if (trimmed.isEmpty()) emptyList()
+                                else runCatching {
+                                    val simplified = container.zhConvert.toSimplified(trimmed)
+                                    if (simplified != trimmed) listOf(simplified) else emptyList()
+                                }.getOrDefault(emptyList())
+                            }
+                            when (type) {
+                                FilterType.TAG -> {
+                                    val filtered = remember(tags, searchText, tagLanguage, extraQueries) {
+                                        tags.filter { t -> tagMatchesQuery(t, searchText, tagLanguage, extraQueries) }
                                     }
-                                    FilterType.CIRCLE -> items(circles.filter { searchText.isBlank() || (it.name?.contains(searchText, true) == true) }) { c ->
-                                        val name = c.name ?: return@items
-                                        FilterOptionRow(
-                                            label = name,
-                                            favorited = if (favoritesMode) favorites.contains(FilterType.CIRCLE, name) else null,
-                                            onClick = { onRow(name) }
-                                        )
+                                    if (filtered.isEmpty()) {
+                                        Text("没有匹配的标签", modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    } else {
+                                        LazyColumn(Modifier.padding(top = 8.dp)) {
+                                            items(filtered) { t ->
+                                                val name = tagDisplayName(t, tagLanguage)
+                                                FilterOptionRow(
+                                                    label = name,
+                                                    favorited = if (favoritesMode) favorites.contains(FilterType.TAG, name) else null,
+                                                    onClick = { onRow(name) }
+                                                )
+                                            }
+                                        }
                                     }
-                                    FilterType.VA -> items(vas.filter { searchText.isBlank() || (it.name?.contains(searchText, true) == true) }) { v ->
-                                        val name = v.name ?: return@items
-                                        FilterOptionRow(
-                                            label = name,
-                                            favorited = if (favoritesMode) favorites.contains(FilterType.VA, name) else null,
-                                            onClick = { onRow(name) }
-                                        )
-                                    }
-                                    else -> {}
                                 }
+                                FilterType.CIRCLE -> {
+                                    val filtered = remember(circles, searchText, extraQueries) {
+                                        circles.filter { c -> filterTextMatches(c.name, searchText, extraQueries) }
+                                    }
+                                    if (filtered.isEmpty()) {
+                                        Text("没有匹配的社团", modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    } else {
+                                        LazyColumn(Modifier.padding(top = 8.dp)) {
+                                            items(filtered) { c ->
+                                                val name = c.name ?: return@items
+                                                FilterOptionRow(
+                                                    label = name,
+                                                    favorited = if (favoritesMode) favorites.contains(FilterType.CIRCLE, name) else null,
+                                                    onClick = { onRow(name) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                FilterType.VA -> {
+                                    val filtered = remember(vas, searchText, extraQueries) {
+                                        vas.filter { v -> filterTextMatches(v.name, searchText, extraQueries) }
+                                    }
+                                    if (filtered.isEmpty()) {
+                                        Text("没有匹配的声优", modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    } else {
+                                        LazyColumn(Modifier.padding(top = 8.dp)) {
+                                            items(filtered) { v ->
+                                                val name = v.name ?: return@items
+                                                FilterOptionRow(
+                                                    label = name,
+                                                    favorited = if (favoritesMode) favorites.contains(FilterType.VA, name) else null,
+                                                    onClick = { onRow(name) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                else -> {}
                             }
                         }
                     }

@@ -79,9 +79,9 @@ import io.github.zyakusen.tsukiyo.player.PlayerManager
 import io.github.zyakusen.tsukiyo.ui.LocalContainer
 import io.github.zyakusen.tsukiyo.ui.components.CoverImage
 import io.github.zyakusen.tsukiyo.ui.components.FilterActionDialog
+import io.github.zyakusen.tsukiyo.ui.components.HorizontalWorkRow
 import io.github.zyakusen.tsukiyo.ui.components.RatingBar
 import io.github.zyakusen.tsukiyo.ui.components.TagChip
-import io.github.zyakusen.tsukiyo.ui.components.WorkCard
 import io.github.zyakusen.tsukiyo.ui.navigation.Routes
 import io.github.zyakusen.tsukiyo.ui.navigation.navigateToSearch
 import io.github.zyakusen.tsukiyo.util.FilterType
@@ -178,6 +178,9 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
 
     var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
     var similarWorks by remember { mutableStateOf<List<Work>>(emptyList()) }
+    var similarLoading by remember { mutableStateOf(true) }
+    var similarError by remember { mutableStateOf<String?>(null) }
+    var similarReloadKey by remember { mutableStateOf(0) }
 
     var showRating by remember { mutableStateOf(false) }
     var showProgress by remember { mutableStateOf(false) }
@@ -201,7 +204,7 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
             val (w, raw) = container.repository.getWorkWithTracks(workId, force = reloadKey > 0)
             val local = container.reviewStore.get(workId)
             work = w.copy(
-                userRating = w.userRating ?: local?.rating,
+                userRating = (w.userRating?.takeIf { it > 0.0 }) ?: local?.rating?.takeIf { it > 0.0 },
                 reviewText = w.reviewText ?: local?.reviewText,
                 progress = w.progress ?: local?.progress
             )
@@ -243,7 +246,67 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
                 playlists = exist.playlists ?: emptyList()
             }
         }
-        runCatching { similarWorks = container.repository.similarWorks(workId).works ?: emptyList() }
+    }
+
+    LaunchedEffect(
+        workId,
+        work?.id,
+        settings.localSimilarMode,
+        settings.localRecommendHighQuality,
+        similarReloadKey
+    ) {
+        val mode = settings.localSimilarMode
+        val currentWork = work
+        similarLoading = true
+        similarError = null
+
+        when (mode) {
+            io.github.zyakusen.tsukiyo.data.SettingsStore.SIMILAR_MODE_OFF -> {
+                runCatching { container.repository.similarWorks(workId).works ?: emptyList() }
+                    .onSuccess { similarWorks = it }
+                    .onFailure { e -> similarError = e.message ?: "加载失败" }
+                similarLoading = false
+            }
+
+            io.github.zyakusen.tsukiyo.data.SettingsStore.SIMILAR_MODE_ALWAYS -> {
+                if (currentWork == null) return@LaunchedEffect
+                runCatching {
+                    container.localRecommender.similarWorks(
+                        target = currentWork,
+                        limit = 15,
+                        highQualityOnly = settings.localRecommendHighQuality
+                    )
+                }
+                    .onSuccess { similarWorks = it }
+                    .onFailure { e -> similarError = e.message ?: "加载失败" }
+                similarLoading = false
+            }
+
+            else -> {
+                // 默认：优先官方接口；当官方返回为空（如 2025 年下半年后的新作）或失败时，本地自动补全
+                if (currentWork == null) return@LaunchedEffect
+                val officialResult = runCatching { container.repository.similarWorks(workId).works ?: emptyList() }
+                val officialList = officialResult.getOrNull().orEmpty()
+                if (officialList.isNotEmpty()) {
+                    similarWorks = officialList
+                    similarLoading = false
+                    return@LaunchedEffect
+                }
+                val localResult = runCatching {
+                    container.localRecommender.similarWorks(
+                        target = currentWork,
+                        limit = 15,
+                        highQualityOnly = settings.localRecommendHighQuality
+                    )
+                }
+                localResult
+                    .onSuccess { similarWorks = it }
+                    .onFailure { e ->
+                        similarError = officialResult.exceptionOrNull()?.message ?: e.message ?: "加载失败"
+                    }
+                similarLoading = false
+            }
+        }
     }
 
     /**
@@ -779,27 +842,20 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
                         )
                     }
 
-                    if (similarWorks.isNotEmpty()) {
-                        item {
-                            Column(Modifier.padding(top = 12.dp)) {
-                                Text(
-                                    "相似作品",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    if (similarLoading || similarWorks.isNotEmpty() || similarError != null) {
+                        item(key = "work-similar") {
+                            Box(Modifier.padding(top = 12.dp)) {
+                                HorizontalWorkRow(
+                                    title = "相似作品",
+                                    works = similarWorks,
+                                    blurNsfw = !settings.showNsfw,
+                                    loading = similarLoading,
+                                    error = similarError,
+                                    horizontalPadding = 16.dp,
+                                    titleStyle = MaterialTheme.typography.titleSmall,
+                                    onRetry = { similarReloadKey++ },
+                                    onClick = { sw -> sw.id?.let { navController.navigate(Routes.work(it)) } }
                                 )
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    items(similarWorks, key = { it.id ?: 0L }) { sw ->
-                                        Box(Modifier.width(128.dp)) {
-                                            WorkCard(sw, blurNsfw = !settings.showNsfw) {
-                                                sw.id?.let { navController.navigate(Routes.work(it)) }
-                                            }
-                                        }
-                                    }
-                                }
                             }
                         }
                     }
@@ -821,10 +877,11 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
                     }
                         .onSuccess {
                             work = work?.copy(userRating = rating, reviewText = text)
-                            toast("评分成功")
+                            container.markLocalRecommendDirty()
+                            toast(if (rating != null) "评分成功" else "评论已保存")
                             showRating = false
                         }
-                        .onFailure { toast("评分失败：${it.message}") }
+                        .onFailure { toast("提交失败：${it.message}") }
                 }
             }
         )
@@ -842,6 +899,7 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
                     }
                         .onSuccess {
                             work = work?.copy(progress = p.value)
+                            container.markLocalRecommendDirty()
                             toast("已标记：${p.label}")
                             showProgress = false
                         }
@@ -856,6 +914,7 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
                     }
                         .onSuccess {
                             work = work?.copy(progress = null)
+                            container.markLocalRecommendDirty()
                             toast("已取消标记")
                             showProgress = false
                         }
@@ -876,6 +935,7 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
                         else container.repository.removeWorksFromPlaylist(pl.id!!, listOf(workId))
                     }.onSuccess {
                         playlists = playlists.map { if (it.id == pl.id) it.copy(exist = shouldAdd) else it }
+                        container.markLocalRecommendDirty()
                         toast(if (shouldAdd) "已添加到 ${displayPlaylistName(pl.name)}" else "已从 ${displayPlaylistName(pl.name)} 移除")
                     }.onFailure { toast("操作失败：${it.message}") }
                 }

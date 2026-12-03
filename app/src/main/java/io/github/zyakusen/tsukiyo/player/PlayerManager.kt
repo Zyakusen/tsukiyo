@@ -3,14 +3,25 @@ package io.github.zyakusen.tsukiyo.player
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
+import java.io.File
 import io.github.zyakusen.tsukiyo.data.api.NetworkModule
 import io.github.zyakusen.tsukiyo.ui.MainActivity
 import io.github.zyakusen.tsukiyo.util.currentLrcIndex
@@ -94,6 +105,52 @@ object PlayerManager {
     private var tickerJob: Job? = null
     private var sleepJob: Job? = null
 
+    private const val AUDIO_CACHE_DIR = "audio_cache"
+    private const val AUDIO_CACHE_MAX_BYTES = 200L * 1024 * 1024
+    private const val PLAYER_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
+    private val audioCacheLock = Any()
+
+    @Volatile
+    private var audioCache: SimpleCache? = null
+
+    /** 获取或创建进程内唯一的音频磁盘流式缓存（200 MB LRU）。 */
+    @OptIn(UnstableApi::class)
+    private fun getOrCreateAudioCache(context: Context): SimpleCache? = synchronized(audioCacheLock) {
+        audioCache?.let { return it }
+        runCatching {
+            val appCtx = context.applicationContext
+            val dir = File(appCtx.cacheDir, AUDIO_CACHE_DIR).apply { mkdirs() }
+            SimpleCache(
+                dir,
+                LeastRecentlyUsedCacheEvictor(AUDIO_CACHE_MAX_BYTES),
+                StandaloneDatabaseProvider(appCtx)
+            ).also { audioCache = it }
+        }.getOrNull()
+    }
+
+    /** 安全清理音频磁盘缓存（正在播放时也能安全调用），返回估算释放字节数。 */
+    @OptIn(UnstableApi::class)
+    fun clearAudioCache(context: Context): Long = synchronized(audioCacheLock) {
+        val dir = File(context.applicationContext.cacheDir, AUDIO_CACHE_DIR)
+        val before = runCatching {
+            dir.walkBottomUp().filter { it.isFile }.sumOf { it.length() }
+        }.getOrDefault(0L)
+        val existing = audioCache
+        if (existing != null) {
+            runCatching {
+                existing.keys.toList().forEach { key -> existing.removeResource(key) }
+            }
+        } else {
+            runCatching { dir.deleteRecursively() }
+        }
+        val after = runCatching {
+            dir.walkBottomUp().filter { it.isFile }.sumOf { it.length() }
+        }.getOrDefault(0L)
+        (before - after).coerceAtLeast(0L)
+    }
+
     /** 设置定时停止（分钟）。 */
     fun setSleepTimer(context: Context, minutes: Int) {
         sleepJob?.cancel()
@@ -129,10 +186,55 @@ object PlayerManager {
     fun sleepRemainingMinutes(): Int? =
         _sleepRemainingMs.value?.let { ((it + 59_999) / 60_000).toInt() }
 
+    @OptIn(UnstableApi::class)
     fun ensurePlayer(context: Context): ExoPlayer {
         player?.let { return it }
-        appContext = context.applicationContext
-        val p = ExoPlayer.Builder(context).build().apply {
+        val appCtx = context.applicationContext
+        appContext = appCtx
+
+        // 1) 后向保留 3 分钟内存缓冲（默认是 0，导致快退 5s 就要重新向 CDN 发 Range 请求卡顿）；
+        //    前向缓冲 60–120 秒，并降低重缓冲起播门槛到 1.5s，大幅改善快进/快退体验。
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 60_000,
+                /* maxBufferMs = */ 120_000,
+                /* bufferForPlaybackMs = */ 1_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_500
+            )
+            .setBackBuffer(
+                /* backBufferDurationMs = */ 180_000,
+                /* retainBackBufferFromKeyframe = */ true
+            )
+            .build()
+
+        // 2) HTTP 上游附加浏览器头 + 跨协议重定向，套上 200 MB SimpleCache 磁盘流式缓存：
+        //    已播过的音频分段落盘，超出 3 分钟后向内存缓冲的长距离回拖也能从本机磁盘秒读。
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(PLAYER_USER_AGENT)
+            .setDefaultRequestProperties(
+                mapOf(
+                    "Referer" to "https://www.asmr.one/",
+                    "Origin" to "https://www.asmr.one"
+                )
+            )
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(30_000)
+        val upstreamFactory = DefaultDataSource.Factory(appCtx, httpFactory)
+        val cache = getOrCreateAudioCache(appCtx)
+        val dataSourceFactory = if (cache != null) {
+            CacheDataSource.Factory()
+                .setCache(cache)
+                .setUpstreamDataSourceFactory(upstreamFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        } else {
+            upstreamFactory
+        }
+
+        val p = ExoPlayer.Builder(appCtx)
+            .setLoadControl(loadControl)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .build().apply {
             setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)

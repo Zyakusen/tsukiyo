@@ -67,24 +67,53 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun RatingDialog(current: Double?, currentText: String?, onDismiss: () -> Unit, onSubmit: (Double?, String?) -> Unit) {
-    var rating by remember { mutableStateOf(current ?: 0.0) }
+    // 有效星级为 1–5 星，未评分用 null（不允许评 0 星，支持只评论不评分）
+    var rating by remember { mutableStateOf(current?.takeIf { it > 0.0 }) }
     var text by remember { mutableStateOf(currentText ?: "") }
+    val trimmedText = text.trim()
+    val canSubmit = rating != null || trimmedText.isNotEmpty()
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("评分") },
+        title = { Text("评分 / 评论") },
         text = {
             Column {
                 Row {
                     repeat(5) { i ->
-                        IconButton(onClick = { rating = (i + 1).toDouble() }) {
-                            Icon(if (rating >= i + 1) Icons.Filled.Star else Icons.Filled.StarBorder, "star", tint = if (rating >= i + 1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        val starValue = (i + 1).toDouble()
+                        val filled = (rating ?: 0.0) >= starValue
+                        IconButton(onClick = {
+                            // 再次点击当前已选星级可取消评分（回到仅评论）
+                            rating = if (rating == starValue) null else starValue
+                        }) {
+                            Icon(
+                                if (filled) Icons.Filled.Star else Icons.Filled.StarBorder,
+                                contentDescription = "${i + 1}星",
+                                tint = if (filled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
-                OutlinedTextField(value = text, onValueChange = { text = it }, label = { Text("评论（可选）") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+                Text(
+                    if (rating == null) "未评分（可仅填写评论，不支持 0 星）" else "已选 ${rating!!.toInt()} 星（再次点击可取消）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("评论（可选）") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2
+                )
             }
         },
-        confirmButton = { TextButton(onClick = { onSubmit(rating, text.ifBlank { null }) }) { Text("提交") } },
+        confirmButton = {
+            TextButton(
+                enabled = canSubmit,
+                onClick = { onSubmit(rating, trimmedText.ifEmpty { null }) }
+            ) { Text("提交") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )
 }

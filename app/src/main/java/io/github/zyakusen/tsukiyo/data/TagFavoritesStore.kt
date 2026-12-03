@@ -31,7 +31,10 @@ data class TagFavorites(
  *
  * 三类里只有 TAG / CIRCLE / VA 可收藏，其它类型（时长/评分…）不参与。
  */
-class TagFavoritesStore(context: Context) {
+class TagFavoritesStore(
+    context: Context,
+    private val onChanged: (() -> Unit)? = null
+) {
 
     private val prefs = context.getSharedPreferences("tag_favorites", Context.MODE_PRIVATE)
 
@@ -59,6 +62,7 @@ class TagFavoritesStore(context: Context) {
             else -> cur.copy(tags = next)
         }
         prefs.edit().putString(keyOf(type), next.joinToString(SEP)).apply()
+        onChanged?.invoke()
         return added
     }
 

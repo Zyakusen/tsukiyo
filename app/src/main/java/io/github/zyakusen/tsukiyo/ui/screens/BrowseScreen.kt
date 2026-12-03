@@ -57,6 +57,7 @@ import io.github.zyakusen.tsukiyo.data.model.Work
 import io.github.zyakusen.tsukiyo.ui.BrowseViewModel
 import io.github.zyakusen.tsukiyo.ui.LocalContainer
 import io.github.zyakusen.tsukiyo.ui.components.ErrorState
+import io.github.zyakusen.tsukiyo.ui.components.HorizontalWorkRow
 import io.github.zyakusen.tsukiyo.ui.components.LoadingIndicator
 import io.github.zyakusen.tsukiyo.ui.components.PageJumpDialog
 import io.github.zyakusen.tsukiyo.ui.components.PaginationBar
@@ -71,6 +72,7 @@ fun BrowseScreen(navController: NavHostController) {
     val container = LocalContainer.current
     val settings by container.settingsStore.state.collectAsState()
     val auth by container.authManager.state.collectAsState()
+    val localRecommendDirty by container.localRecommendDirtyVersion.collectAsState()
     val vm: BrowseViewModel = viewModel { BrowseViewModel(container) }
 
     var refreshFlag by remember { mutableStateOf(0) }
@@ -88,9 +90,19 @@ fun BrowseScreen(navController: NavHostController) {
         }
     }
 
-    LaunchedEffect(settings.showRecommendAtHome, auth.isRealUser, refreshFlag) {
+    LaunchedEffect(
+        settings.showRecommendAtHome,
+        settings.useLocalRecommend,
+        settings.localRecommendHighQuality,
+        localRecommendDirty,
+        auth.isRealUser,
+        refreshFlag
+    ) {
         vm.loadRecommend(
             enabled = settings.showRecommendAtHome && auth.isRealUser,
+            useLocal = settings.useLocalRecommend,
+            highQualityOnly = settings.localRecommendHighQuality,
+            dirtyVersion = localRecommendDirty,
             force = refreshFlag > 0
         )
     }
@@ -159,8 +171,14 @@ fun BrowseScreen(navController: NavHostController) {
             saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver
         ) { androidx.compose.foundation.lazy.grid.LazyGridState() }
         val scrollSignal by container.homeScrollToTopSignal.collectAsState()
+        // 记录进入本页时的信号值：只有「停留在本页期间」收到新的回顶信号才滚回顶部，
+        // 避免曾经点过一次底部「首页」Tab 后，后续每次从作品详情页返回都被强行拉回顶部。
+        var lastScrollSignal by remember { mutableStateOf(scrollSignal) }
         LaunchedEffect(scrollSignal) {
-            if (scrollSignal > 0) gridState.scrollToItem(0)
+            if (scrollSignal != lastScrollSignal) {
+                lastScrollSignal = scrollSignal
+                gridState.scrollToItem(0)
+            }
         }
         // 只有"页码真的变化"时才回到顶部。
         // 不能写成 LaunchedEffect(vm.currentPage) { if (currentPage > 1) scrollToItem(0) }：
@@ -201,12 +219,20 @@ fun BrowseScreen(navController: NavHostController) {
                 if (settings.showRecommendAtHome && auth.isRealUser) {
                     item(key = "home-recommend", span = { GridItemSpan(2) }) {
                         HorizontalWorkRow(
-                            title = "推荐作品",
+                            title = if (settings.useLocalRecommend) "个性推荐" else "推荐作品",
                             works = vm.recommendWorks,
                             blurNsfw = !settings.showNsfw,
                             loading = vm.recommendLoading,
                             error = vm.recommendError,
-                            onRetry = { vm.loadRecommend(enabled = true, force = true) },
+                            onRetry = {
+                                vm.loadRecommend(
+                                    enabled = true,
+                                    useLocal = settings.useLocalRecommend,
+                                    highQualityOnly = settings.localRecommendHighQuality,
+                                    dirtyVersion = localRecommendDirty,
+                                    force = true
+                                )
+                            },
                             onClick = { work -> work.id?.let { navController.navigate(Routes.work(it)) } }
                         )
                     }
@@ -253,97 +279,5 @@ fun BrowseScreen(navController: NavHostController) {
                 vm.goToPage(page)
             }
         )
-    }
-}
-
-/**
- * 首页顶部的横向作品行（热门 / 推荐）。
- *
- * 关键点：**只要开关打开就一直占位**，不再"没数据就不显示"——
- * 以前两行后到会让下面的作品整体下移，用户要上滑才知道顶部加载好了。
- *  * 有数据（含上次缓存）→ 直接显示，请求回来替换；
- *  * 没数据且加载中 → 灰色骨架卡片占位（告诉用户"这里有东西"）；
- *  * 加载失败 → 一行可点击的「加载失败，点击重试」。
- */
-@Composable
-private fun HorizontalWorkRow(
-    title: String,
-    works: List<Work>,
-    blurNsfw: Boolean,
-    loading: Boolean = false,
-    error: String? = null,
-    onRetry: (() -> Unit)? = null,
-    onClick: (Work) -> Unit
-) {
-    Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
-            )
-            if (loading && works.isEmpty()) {
-                Spacer(Modifier.width(8.dp))
-                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-            }
-        }
-        when {
-            works.isNotEmpty() -> LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(works, key = { it.id ?: 0L }) { work ->
-                    Box(Modifier.width(128.dp)) {
-                        WorkCard(work, blurNsfw = blurNsfw) { onClick(work) }
-                    }
-                }
-            }
-
-            loading -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                repeat(3) { PlaceholderCard() }
-            }
-
-            error != null -> Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = onRetry != null) { onRetry?.invoke() }
-                    .padding(vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Filled.Refresh, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    "加载失败，点击重试",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            else -> Text(
-                "暂无内容",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 12.dp)
-            )
-        }
-    }
-}
-
-/** 骨架卡片：尺寸尽量贴近 [WorkCard]，避免占位与真实内容高度差太多。 */
-@Composable
-private fun PlaceholderCard() {
-    val grey = MaterialTheme.colorScheme.surfaceVariant
-    Column(Modifier.width(128.dp)) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(8.dp))
-                .background(grey)
-        )
-        Spacer(Modifier.height(6.dp))
-        Box(Modifier.fillMaxWidth(0.92f).height(12.dp).clip(RoundedCornerShape(4.dp)).background(grey))
-        Spacer(Modifier.height(4.dp))
-        Box(Modifier.fillMaxWidth(0.6f).height(12.dp).clip(RoundedCornerShape(4.dp)).background(grey))
-        Spacer(Modifier.height(8.dp))
-        Box(Modifier.fillMaxWidth(0.45f).height(10.dp).clip(RoundedCornerShape(4.dp)).background(grey))
     }
 }

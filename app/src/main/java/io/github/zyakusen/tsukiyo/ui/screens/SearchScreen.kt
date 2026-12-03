@@ -7,8 +7,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
@@ -34,6 +36,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -168,6 +171,13 @@ fun SearchScreen(navController: NavHostController) {
                     item { FilterAddChip("销量") { showPicker = FilterType.SELL } }
                     item { FilterAddChip("年龄") { showPicker = FilterType.AGE } }
                     item { FilterAddChip("语言") { showPicker = FilterType.LANG } }
+                    item {
+                        SelectableChip(
+                            label = "仅带字幕",
+                            selected = settings.subtitlesOnly,
+                            onClick = { container.settingsStore.subtitlesOnly = !settings.subtitlesOnly }
+                        )
+                    }
                 }
             }
 
@@ -243,7 +253,27 @@ fun SearchScreen(navController: NavHostController) {
             }
 
             !vm.loading && vm.error == null && vm.items.isEmpty() -> {
-                EmptyState("没有找到匹配的作品")
+                if (settings.subtitlesOnly) {
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text("没有找到匹配的作品", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "当前已开启「仅显示带字幕作品」，部分社团或作品可能因暂无字幕被过滤",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedButton(onClick = { container.settingsStore.subtitlesOnly = false }) {
+                            Text("包含无字幕作品")
+                        }
+                    }
+                } else {
+                    EmptyState("没有找到匹配的作品")
+                }
             }
 
             else -> {

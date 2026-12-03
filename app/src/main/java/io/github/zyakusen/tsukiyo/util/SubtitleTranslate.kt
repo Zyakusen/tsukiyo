@@ -61,6 +61,7 @@ object SubtitleTranslate {
         val spans = mutableListOf<Span>()
         val parts = content.split("\n")
         var inNoteBlock = false
+        var inLrcCue = false
         val e = ext.lowercase()
 
         for (i in parts.indices) {
@@ -84,17 +85,24 @@ object SubtitleTranslate {
             when (e) {
                 "lrc" -> {
                     val prefix = LRC_PREFIX.find(line)
-                    if (line.isEmpty() || prefix == null || LRC_META.matches(trimmed)) {
-                        keepWhole()
-                    } else {
-                        val cut = prefix.range.last + 1
-                        val rest = line.substring(cut)
-                        if (rest.isBlank()) {
+                    when {
+                        trimmed.isEmpty() || LRC_META.matches(trimmed) -> {
+                            inLrcCue = false
                             keepWhole()
-                        } else {
-                            spans += Span(line.substring(0, cut), false)
-                            emitText(rest)
                         }
+                        prefix != null -> {
+                            inLrcCue = true
+                            val cut = prefix.range.last + 1
+                            val rest = line.substring(cut)
+                            if (rest.isBlank()) {
+                                keepWhole()
+                            } else {
+                                spans += Span(line.substring(0, cut), false)
+                                emitText(rest)
+                            }
+                        }
+                        inLrcCue -> emitText(line)
+                        else -> keepWhole()
                     }
                 }
 

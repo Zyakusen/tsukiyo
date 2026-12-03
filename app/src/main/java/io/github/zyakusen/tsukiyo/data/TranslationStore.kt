@@ -54,7 +54,16 @@ class TranslationStore(context: Context) {
 
     companion object {
         /** 缓存键：把会影响结果的参数都放进去，任何一项变了都算未命中。 */
-        fun key(kind: String, targetLang: String, engine: String, glossary: String, source: String): String =
-            "$kind|$targetLang|$engine|${glossary.hashCode()}|$source"
+        fun key(
+            kind: String,
+            targetLang: String,
+            engine: String,
+            glossary: String,
+            source: String,
+            prompt: String = ""
+        ): String {
+            val promptPart = if (prompt.isEmpty()) "" else "|${prompt.hashCode()}"
+            return "$kind|$targetLang|$engine|${glossary.hashCode()}$promptPart|$source"
+        }
     }
 }

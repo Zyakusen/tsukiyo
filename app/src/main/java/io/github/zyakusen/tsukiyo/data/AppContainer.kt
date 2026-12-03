@@ -28,8 +28,8 @@ class AppContainer(context: Context) {
     val authManager = AuthManager(context)
     val database = AppDatabase.getInstance(context)
 
-    /** 收藏的标签 / 社团 / 声优。 */
-    val tagFavorites = TagFavoritesStore(context)
+    /** 收藏的标签 / 社团 / 声优（变更时自动通知本地个性化推荐重新计算）。 */
+    val tagFavorites = TagFavoritesStore(context) { markLocalRecommendDirty() }
 
     /** 首页「热门 / 推荐」两行的本地缓存（首帧先占位，请求回来再替换）。 */
     val homeFeedCache = HomeFeedCache(context)
@@ -50,10 +50,13 @@ class AppContainer(context: Context) {
     /** 翻译显示状态（原文/译文）的生命周期管理。 */
     val translationUi = TranslationUiStore()
 
+    val metadataCache = MetadataCache(context)
+
     @Volatile
     lateinit var api: AsmrApi
 
     val repository: AsmrRepository
+    val localRecommender: LocalRecommender
     val downloadManager: DownloadManager
     val reviewStore: ReviewStore
     val historyStore: HistoryStore
@@ -96,6 +99,17 @@ class AppContainer(context: Context) {
         homeScrollToTopSignal.value++
     }
 
+    /**
+     * 本地个性化推荐失效版本号：
+     * 当用户发生评分、标记/取消进度、增删播放列表、收藏/取消收藏标签或手动清空推荐缓存时递增，
+     * 返回首页后自动触发后台静默重算替换，无需手动删缓存。
+     */
+    val localRecommendDirtyVersion = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+    fun markLocalRecommendDirty() {
+        localRecommendDirtyVersion.value++
+    }
+
     /** 在后台 IO 作用域执行挂起任务（供广播接收器等非 UI 入口使用）。 */
     fun launchIO(block: suspend () -> Unit) {
         scope.launch { block() }
@@ -105,7 +119,8 @@ class AppContainer(context: Context) {
         TranslationLog.init(context)
         NetworkModule.translationHttpAllowed = { settingsStore.allowHttpTranslation }
         applyNetworkConfig()
-        repository = AsmrRepository({ api }, authManager, settingsStore, MetadataCache(context), WorkCache(context))
+        repository = AsmrRepository({ api }, authManager, settingsStore, metadataCache, WorkCache(context))
+        localRecommender = LocalRecommender(repository, tagFavorites, settingsStore)
         downloadManager = DownloadManager(context, database.downloadDao())
         reviewStore = ReviewStore(database.reviewDao())
         historyStore = HistoryStore(database.historyDao())
@@ -196,6 +211,8 @@ class AppContainer(context: Context) {
         }.getOrDefault(0L)
         NetworkModule.resetSharedCache()
         runCatching { cacheDir.deleteRecursively() }
+        freed += PlayerManager.clearAudioCache(context)
+        metadataCache.clear()
         runCatching {
             val loader = coil.Coil.imageLoader(context.applicationContext)
             loader.diskCache?.clear()
@@ -253,7 +270,7 @@ class AppContainer(context: Context) {
                 while (page <= 5) {
                     val resp = repository.getReviews(order = "updated_at", sort = "desc", page = page, pageSize = pageSize)
                     val works = resp.works ?: emptyList()
-                    works.forEach { w -> w.id?.let { id -> reviewStore.saveAll(id, w.userRating, w.reviewText, w.progress) } }
+                    works.forEach { w -> w.id?.let { id -> reviewStore.saveAll(id, w.userRating?.takeIf { it > 0.0 }, w.reviewText, w.progress) } }
                     if (works.size < pageSize) break
                     page++
                 }

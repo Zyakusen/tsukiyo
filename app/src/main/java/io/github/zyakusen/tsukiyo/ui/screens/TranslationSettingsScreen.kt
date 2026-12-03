@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import io.github.zyakusen.tsukiyo.data.SettingsStore
 import io.github.zyakusen.tsukiyo.data.TranslationGlossary
+import io.github.zyakusen.tsukiyo.data.TranslationPrompt
 import io.github.zyakusen.tsukiyo.data.api.CleartextBlockedException
 import io.github.zyakusen.tsukiyo.ui.LocalContainer
 import io.github.zyakusen.tsukiyo.ui.components.SegmentedControl
@@ -68,12 +69,14 @@ fun TranslationSettingsScreen(navController: NavHostController) {
     var models by remember { mutableStateOf<List<String>>(emptyList()) }
     var modelMenuOpen by remember { mutableStateOf(false) }
     var glossary by remember { mutableStateOf(store.translateGlossary) }
+    var prompt by remember { mutableStateOf(store.translatePrompt) }
     var testResult by remember { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf(false) }
     var fetching by remember { mutableStateOf(false) }
     var cacheCount by remember { mutableStateOf(container.translation.cacheSize()) }
     var showLog by remember { mutableStateOf(false) }
     var showResetGlossaryConfirm by remember { mutableStateOf(false) }
+    var showResetPromptConfirm by remember { mutableStateOf(false) }
 
     fun saveBasics() {
         store.translateEngine = if (engineIndex == 1) SettingsStore.ENGINE_OPENAI else SettingsStore.ENGINE_EDGE
@@ -246,6 +249,33 @@ fun TranslationSettingsScreen(navController: NavHostController) {
             )
         }
 
+        if (engineIndex == 1) {
+            // ---------------- 提示词（仅 OpenAI 兼容模式）
+            SectionLabel("提示词")
+            MarkdownHint("发送给模型的系统提示词（修改即自动保存），支持 ``{{target}}`` 自动替换为当前目标语言；结构化字幕的格式协议与下方术语表会自动附加。")
+            OutlinedTextField(
+                value = prompt,
+                onValueChange = {
+                    prompt = it
+                    store.translatePrompt = it
+                },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(160.dp),
+                textStyle = MaterialTheme.typography.bodySmall
+            )
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (prompt.isBlank()) "内容为空，翻译时将使用内置默认提示词" else "已自动保存",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { showResetPromptConfirm = true }) { Text("恢复默认") }
+            }
+        }
+
         // ---------------- 术语表
         SectionLabel("术语表")
         MarkdownHint("每行一条 ``原文=译文``（修改即自动保存，兼容全角 ``＝``）：微软 Edge 与 OpenAI 两种引擎均会强制按此词表生效。")
@@ -304,6 +334,24 @@ fun TranslationSettingsScreen(navController: NavHostController) {
         MarkdownHint("翻译只发送 **标题 / 文件名 / 文本内容** 本身，不会上传音频；请求直接由本机发往所选翻译服务（微软 Edge 或你配置的 OpenAI 兼容接口）。")
         Spacer(Modifier.height(32.dp))
         }
+    }
+
+    if (showResetPromptConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetPromptConfirm = false },
+            title = { Text("恢复默认提示词") },
+            text = { Text("确定要恢复为内置默认提示词吗？你自己修改的提示词将会丢失。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showResetPromptConfirm = false
+                    prompt = TranslationPrompt.DEFAULT
+                    store.translatePrompt = TranslationPrompt.DEFAULT
+                }) { Text("恢复默认", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetPromptConfirm = false }) { Text("取消") }
+            }
+        )
     }
 
     if (showResetGlossaryConfirm) {

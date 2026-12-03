@@ -301,6 +301,10 @@ fun SettingsScreen(navController: NavHostController) {
                 onCheckedChange = { container.settingsStore.showRecommendAtHome = it }
             )
         }
+        SettingsLinkCard(
+            title = "本地个性化推荐",
+            onClick = { navController.navigate(io.github.zyakusen.tsukiyo.ui.navigation.Routes.LOCAL_RECOMMEND) }
+        )
 
         SectionTitle("默认排序")
         SettingsChipRow {
