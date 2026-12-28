@@ -57,8 +57,11 @@ fun TagFavoritesScreen(navController: NavHostController) {
     var pickerType by remember { mutableStateOf<FilterType?>(null) }
     var action by remember { mutableStateOf<Pair<FilterType, String>?>(null) }
 
-    fun apply(type: FilterType, name: String, exclude: Boolean) {
-        SearchPreset.pending = SearchPreset.Pending(SearchFilter(type, name, name, exclude), true)
+    fun apply(type: FilterType, name: String, exclude: Boolean, includeLowVote: Boolean = false) {
+        SearchPreset.pending = SearchPreset.Pending(
+            SearchFilter(type, name, name, isExclude = exclude, includeLowVote = includeLowVote),
+            clearExisting = true
+        )
         navController.navigateToSearch()
     }
 
@@ -127,14 +130,16 @@ fun TagFavoritesScreen(navController: NavHostController) {
                 action = null
                 container.tagFavorites.toggle(type, name)
             },
+            showLowVoteOption = type == FilterType.TAG,
+            initialIncludeLowVote = false,
             onDismiss = { action = null },
-            onInclude = {
+            onInclude = { includeLowVote ->
                 action = null
-                apply(type, name, false)
+                apply(type, name, exclude = false, includeLowVote = includeLowVote)
             },
-            onExclude = {
+            onExclude = { includeLowVote ->
                 action = null
-                apply(type, name, true)
+                apply(type, name, exclude = true, includeLowVote = includeLowVote)
             }
         )
     }

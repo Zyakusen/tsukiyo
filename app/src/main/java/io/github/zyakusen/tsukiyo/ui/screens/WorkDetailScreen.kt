@@ -100,7 +100,12 @@ import io.github.zyakusen.tsukiyo.util.toPlayable
 import java.io.File
 import kotlinx.coroutines.launch
 
-private data class FilterAction(val type: FilterType, val name: String, val label: String)
+private data class FilterAction(
+    val type: FilterType,
+    val name: String,
+    val label: String,
+    val initialLowVote: Boolean = false
+)
 
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -678,14 +683,19 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     w.tags!!.forEach { tag ->
                                         val displayName = tagDisplayName(tag, settings.tagLanguage)
+                                        val lowVote = isLowVoteTag(tag)
                                         TagChip(
                                             text = displayName,
                                             onClick = {
-                                                SearchPreset.pending = SearchPreset.Pending(SearchFilter(FilterType.TAG, displayName, displayName, false), true)
+                                                // 点击灰色低愿力标签直接搜索时自动包含低愿力，避免搜不到当前作品
+                                                SearchPreset.pending = SearchPreset.Pending(
+                                                    SearchFilter(FilterType.TAG, displayName, displayName, isExclude = false, includeLowVote = lowVote),
+                                                    clearExisting = true
+                                                )
                                                 navController.navigateToSearch()
                                             },
-                                            onLongClick = { filterAction = FilterAction(FilterType.TAG, displayName, displayName) },
-                                            dimmed = isLowVoteTag(tag)
+                                            onLongClick = { filterAction = FilterAction(FilterType.TAG, displayName, displayName, initialLowVote = lowVote) },
+                                            dimmed = lowVote
                                         )
                                     }
                                 }
@@ -962,20 +972,28 @@ fun WorkDetailScreen(workId: Long, navController: NavHostController) {
     filterAction?.let { action ->
         FilterActionDialog(
             title = action.label,
-            // 第三项「收藏 / 取消收藏」：把当前标签/社团/声优加入收藏（收藏页里长按不带这一项）
+            // 第三项「收藏 / 取消收藏」：把当前标签/社团/声优加入收藏
             isFavorite = favorites.contains(action.type, action.name),
             onToggleFavorite = {
                 container.tagFavorites.toggle(action.type, action.name)
                 filterAction = null
             },
+            showLowVoteOption = action.type == FilterType.TAG,
+            initialIncludeLowVote = action.initialLowVote,
             onDismiss = { filterAction = null },
-            onInclude = {
-                SearchPreset.pending = SearchPreset.Pending(SearchFilter(action.type, action.name, action.label, false), false)
+            onInclude = { includeLowVote ->
+                SearchPreset.pending = SearchPreset.Pending(
+                    SearchFilter(action.type, action.name, action.label, isExclude = false, includeLowVote = includeLowVote),
+                    clearExisting = false
+                )
                 filterAction = null
                 navController.navigateToSearch()
             },
-            onExclude = {
-                SearchPreset.pending = SearchPreset.Pending(SearchFilter(action.type, action.name, action.label, true), false)
+            onExclude = { includeLowVote ->
+                SearchPreset.pending = SearchPreset.Pending(
+                    SearchFilter(action.type, action.name, action.label, isExclude = true, includeLowVote = includeLowVote),
+                    clearExisting = false
+                )
                 filterAction = null
                 navController.navigateToSearch()
             }

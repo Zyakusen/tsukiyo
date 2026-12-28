@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -64,6 +65,8 @@ fun FilterPickerDialog(
     var vas by remember { mutableStateOf<List<Va>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
     var refreshKey by remember { mutableStateOf(0) }
+    // 默认不包含低愿力标签（勾选后生成 $tagw: / $-tagw:）
+    var includeLowVote by remember(type) { mutableStateOf(false) }
     val settings by container.settingsStore.state.collectAsState()
     val tagLanguage = settings.tagLanguage
 
@@ -90,7 +93,18 @@ fun FilterPickerDialog(
 
     // 收藏模式下点一行 = 切换收藏；普通模式 = 作为筛选条件返回
     fun onRow(name: String) {
-        if (favoritesMode) onToggleFavorite(name) else onPick(SearchFilter(type, name, name))
+        if (favoritesMode) {
+            onToggleFavorite(name)
+        } else {
+            onPick(
+                SearchFilter(
+                    type = type,
+                    name = name,
+                    label = name,
+                    includeLowVote = type == FilterType.TAG && includeLowVote
+                )
+            )
+        }
     }
 
     AlertDialog(
@@ -179,6 +193,21 @@ fun FilterPickerDialog(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        if (type == FilterType.TAG && !favoritesMode) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { includeLowVote = !includeLowVote }
+                                    .padding(top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = includeLowVote,
+                                    onCheckedChange = { includeLowVote = it }
+                                )
+                                Text("包含低愿力标签", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                         if (!loaded) {
                             Text("加载中…", modifier = Modifier.padding(16.dp))
                         } else {

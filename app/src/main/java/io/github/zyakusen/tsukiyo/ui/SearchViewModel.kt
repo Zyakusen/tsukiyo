@@ -127,6 +127,14 @@ class SearchViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun toggleLowVote(filter: SearchFilter) {
+        val idx = filters.indexOfFirst { it.raw == filter.raw }
+        if (idx >= 0) {
+            filters[idx] = filter.toggleLowVote()
+            refresh()
+        }
+    }
+
     fun removeFilter(filter: SearchFilter) {
         filters.removeAll { it.raw == filter.raw }
         refresh()

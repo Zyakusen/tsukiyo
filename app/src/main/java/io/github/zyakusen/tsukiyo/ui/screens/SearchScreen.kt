@@ -340,17 +340,35 @@ fun SearchScreen(navController: NavHostController) {
 
     favoriteTarget?.let { f ->
         val isFav = favorites.contains(f.type, f.name)
+        val isTag = f.type == FilterType.TAG
         AlertDialog(
             onDismissRequest = { favoriteTarget = null },
-            title = { Text(if (isFav) "取消收藏" else "收藏") },
-            text = { Text("${if (isFav) "要把" else "把"}「${f.label}」${if (isFav) "移出收藏" else "加入收藏"}吗？") },
-            confirmButton = {
-                TextButton(onClick = {
-                    container.tagFavorites.toggle(f.type, f.name)
-                    favoriteTarget = null
-                }) { Text(if (isFav) "取消收藏" else "收藏") }
+            title = { Text("筛选：${f.label}") },
+            text = {
+                if (isTag) {
+                    Text(
+                        if (f.effectiveLowVote) "当前已包含低愿力标签（${f.raw}）"
+                        else "当前仅匹配常规标签（${f.raw}）"
+                    )
+                } else {
+                    Text("${if (isFav) "要把" else "把"}「${f.label}」${if (isFav) "移出收藏" else "加入收藏"}吗？")
+                }
             },
-            dismissButton = { TextButton(onClick = { favoriteTarget = null }) { Text("取消") } }
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { favoriteTarget = null }) { Text("取消") }
+                    if (isTag) {
+                        TextButton(onClick = {
+                            vm.toggleLowVote(f)
+                            favoriteTarget = null
+                        }) { Text(if (f.effectiveLowVote) "仅常规标签" else "含低愿力") }
+                    }
+                    TextButton(onClick = {
+                        container.tagFavorites.toggle(f.type, f.name)
+                        favoriteTarget = null
+                    }) { Text(if (isFav) "取消收藏" else "收藏") }
+                }
+            }
         )
     }
 }
